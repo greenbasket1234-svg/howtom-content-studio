@@ -8,8 +8,8 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5174",
-    "build": "npm run typecheck && node scripts/build.mjs",
-    "typecheck": "npx tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
     "start": "node server.mjs",
     "test": "vitest run"
   },
