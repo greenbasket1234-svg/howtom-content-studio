@@ -13,7 +13,7 @@ const tsPath = path.join(rootDir, 'node_modules', 'typescript', 'lib', 'typescri
 if (!existsSync(tsPath)) throw new Error('TypeScript runtime을 찾지 못했습니다. npm ci 후 다시 실행하세요.');
 const ts = require(tsPath);
 
-const universeUrl = process.env.VITE_UNIVERSE_URL || 'https://universe.howtom.example.com';
+const universeUrl = process.env.VITE_UNIVERSE_URL || 'https://app.howtom.co.kr';
 const importMap = { imports: {
   react: 'https://esm.sh/react@18.3.1',
   'react/': 'https://esm.sh/react@18.3.1/',
