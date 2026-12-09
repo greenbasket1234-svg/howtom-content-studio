@@ -108,6 +108,18 @@ export function ReferenceExplorePage() {
           <div className="content-search" style={{ flex: 1 }}><Search size={16} /><input value={keyword} onChange={e => setKeyword(e.target.value)} onKeyDown={e => e.key === 'Enter' && runSearch()} placeholder={platform === 'instagram' ? '검색할 해시태그 (예: 다이어트보조제)' : '검색할 키워드 (예: 다이어트 보조제)'} /></div>
           {platform === 'instagram' && <input value={igBusinessAccountId} onChange={e => setIgBusinessAccountId(e.target.value)} placeholder="IG 비즈니스 계정 ID" style={{ width: 180, border: '1px solid var(--border)', borderRadius: 9, padding: '9px 12px' }} />}
           <button className="cs-btn cs-btn-primary" onClick={runSearch} disabled={searching || platformConfigured === false}>{searching ? '검색 중...' : '검색'}</button>
+          {/* Meta 광고 라이브러리 API는 EU 밖(한국 포함)에서 일반 상업 광고를 돌려주지 않습니다(사회 이슈·정치 광고만).
+              그래서 같은 키워드로 Meta 광고 라이브러리 웹사이트를 새 탭에서 바로 열 수 있게 합니다. */}
+          {platform === 'meta' && (
+            <a
+              className="cs-btn"
+              href={`https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=KR&media_type=all&search_type=keyword_unordered&q=${encodeURIComponent(keyword.trim())}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <ExternalLink size={15} /> 광고 라이브러리에서 보기
+            </a>
+          )}
         </section>
       )}
       {searchError && <div className="content-notice" style={{ background: '#fef2f2', color: '#b91c1c' }}>{searchError}</div>}
