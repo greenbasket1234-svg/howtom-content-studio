@@ -1,3 +1,4 @@
+@import url('https://fonts.googleapis.com/css2?family=Sora:wght@700;800&family=Noto+Sans+KR:wght@400;500;700;900&family=Space+Grotesk:wght@500;700&display=swap');
 :root{
   --sidebar-bg:#091222;
   --sidebar-text:#b4bfd2;
@@ -61,12 +62,43 @@ a{color:inherit;text-decoration:none}
 .cs-stub-card{padding:40px;text-align:center;color:var(--text-muted)}
 .cs-stub-card b{display:block;color:var(--text-primary);font-size:16px;margin-bottom:8px}
 
-.cs-login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--sidebar-bg);padding:20px}
-.cs-login-card{background:#fff;border-radius:16px;padding:36px;width:100%;max-width:360px}
-.cs-login-card h1{font-size:18px;margin:0 0 4px}
-.cs-login-card p{color:var(--text-muted);font-size:13.5px;margin:0 0 20px}
-.cs-login-card label{display:block;margin-bottom:12px;font-size:13.5px;font-weight:650;color:var(--text-secondary)}
-.cs-login-card input{width:100%;margin-top:5px;padding:10px 12px;border:1px solid var(--border);border-radius:10px}
+/* ── 로그인: HOWTOM 홈페이지(다크 B안)와 같은 톤 ── */
+.cs-login-wrap{--lg-bg:#0A0B10;--lg-panel:#12141C;--lg-chip:#1A1C27;--lg-line:#262938;--lg-text:#ECEDF3;--lg-sub:#A3A6B8;--lg-sub2:#C9CBDB;--lg-accent:#4F45E4;--lg-accent-text:#9A94FF;--lg-accent-soft:#1E2140;--lg-mint:#3DDC97;--lg-mint-text:#8FE8BF;
+  min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 20px;color:var(--lg-text);font-family:'Noto Sans KR','Pretendard',system-ui,sans-serif;
+  background:radial-gradient(900px 520px at 18% 20%,rgba(79,69,228,.22),transparent 60%),radial-gradient(700px 480px at 90% 90%,rgba(61,220,151,.08),transparent 60%),var(--lg-bg)}
+.cs-login-shell{width:100%;max-width:980px;display:grid;grid-template-columns:1.1fr 1fr;gap:56px;align-items:center}
+.cs-login-logo{font-family:'Sora',sans-serif;font-weight:800;font-size:34px;letter-spacing:.02em;color:#fff;line-height:1}
+.cs-login-logo span{color:var(--lg-mint-text);font-weight:700}
+.cs-login-badge{display:inline-flex;align-items:center;gap:8px;margin-top:22px;padding:6px 14px;border-radius:999px;background:var(--lg-accent-soft);color:#B3AEFF;font-size:13.5px;font-weight:700}
+.cs-login-dot{width:7px;height:7px;border-radius:50%;background:var(--lg-mint);animation:cs-login-pulse 2s infinite}
+@keyframes cs-login-pulse{50%{opacity:.35}}
+.cs-login-brand h2{margin:26px 0 14px;font-size:40px;line-height:1.2;font-weight:900;letter-spacing:-.03em;color:#fff}
+.cs-login-brand h2 em{font-style:normal;color:var(--lg-accent-text)}
+.cs-login-brand p{margin:0 0 22px;color:var(--lg-sub);font-size:16px;line-height:1.6}
+.cs-login-chips{display:flex;flex-wrap:wrap;gap:8px}
+.cs-login-chips span{padding:6px 12px;border-radius:999px;background:var(--lg-chip);color:var(--lg-sub2);font-size:13px}
+.cs-login-card{background:var(--lg-panel);border:1px solid var(--lg-line);border-radius:24px;padding:40px 36px;width:100%;max-width:420px;justify-self:end;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.cs-login-eyebrow{font-family:'Space Grotesk','Noto Sans KR',sans-serif;font-weight:700;font-size:13px;color:var(--lg-mint)}
+.cs-login-card h1{font-size:26px;font-weight:900;letter-spacing:-.02em;margin:8px 0 6px;color:#fff}
+.cs-login-card p{color:var(--lg-sub);font-size:14px;margin:0 0 24px}
+.cs-login-card label{display:block;margin-bottom:14px;font-size:13.5px;font-weight:700;color:var(--lg-sub2)}
+.cs-login-card input{width:100%;margin-top:7px;padding:13px 14px;border:1px solid var(--lg-line);border-radius:12px;background:var(--lg-bg);color:var(--lg-text);font-size:15px;outline:none;transition:border-color .15s,box-shadow .15s}
+.cs-login-card input::placeholder{color:#5D6078}
+.cs-login-card input:focus{border-color:var(--lg-accent);box-shadow:0 0 0 3px rgba(79,69,228,.25)}
+.cs-login-card input:-webkit-autofill{-webkit-text-fill-color:var(--lg-text);-webkit-box-shadow:0 0 0 100px var(--lg-bg) inset;caret-color:var(--lg-text)}
+.cs-login-card .cs-error{background:rgba(220,38,38,.12);border:1px solid rgba(248,113,113,.3);color:#FCA5A5;border-radius:10px;padding:10px 12px;margin:0 0 16px}
+.cs-login-card .cs-login-submit{width:100%;margin-top:10px;padding:14px 18px;border-radius:999px;background:var(--lg-accent);border-color:var(--lg-accent);color:#fff;font-size:15px;font-weight:700}
+.cs-login-card .cs-login-submit:hover:not(:disabled){background:#5D54F0;border-color:#5D54F0}
+.cs-login-card .cs-login-submit:disabled{opacity:.6;cursor:default}
+.cs-login-foot{display:flex;justify-content:space-between;gap:12px;margin-top:22px;padding-top:18px;border-top:1px solid var(--lg-line);font-size:12.5px;color:#8A8DA6}
+.cs-login-foot a{color:#B3AEFF;text-decoration:none}.cs-login-foot a:hover{color:#fff}
+@media (max-width:860px){
+  .cs-login-shell{grid-template-columns:1fr;gap:28px;max-width:440px}
+  .cs-login-brand h2,.cs-login-brand p,.cs-login-chips{display:none}
+  .cs-login-brand{text-align:center}
+  .cs-login-logo{font-size:30px}
+  .cs-login-card{justify-self:stretch;max-width:none}
+}
 .cs-error{color:#dc2626;font-size:13px;margin:8px 0}
 
 .cs-mobile-menu-btn{display:none;border:1px solid var(--border);background:#fff;border-radius:9px;width:40px;height:40px;font-size:20px;cursor:pointer;color:var(--text-primary)}
@@ -94,6 +126,7 @@ a{color:inherit;text-decoration:none}
   .cs-quick-grid{grid-template-columns:1fr}
   .cs-login-card{padding:28px 22px}
   .cs-login-card input{font-size:16px}
+  .cs-login-foot{flex-direction:column;gap:4px}
 }
 
 /* ===== PHASE 2A · Blog Production shared primitives ===== */
