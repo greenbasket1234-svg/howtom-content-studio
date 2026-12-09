@@ -513,12 +513,52 @@ async function searchYoutubeVideos({ keyword, channelId }) {
  * 검색할 수 있습니다(Meta의 API 제약, HOWTOM이 만든 제약이 아닙니다).
  */
 const META_ACCESS_TOKEN = process.env.META_ACCESS_TOKEN || '';
-function instagramConfigured() { return Boolean(META_ACCESS_TOKEN); }
+// 하우투엠 Instagram 비즈니스 계정 ID(17841...로 시작하는 숫자). 해시태그 검색과
+// 다른 비즈니스 계정 조회(Business Discovery)가 모두 "이 계정을 대신해서" 실행됩니다.
+const INSTAGRAM_BUSINESS_ACCOUNT_ID = (process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID || '').trim();
+function instagramConfigured() { return Boolean(META_ACCESS_TOKEN && INSTAGRAM_BUSINESS_ACCOUNT_ID); }
+const INSTAGRAM_NOT_CONFIGURED = 'Instagram 연동이 설정되지 않았습니다. 관리자가 META_ACCESS_TOKEN과 INSTAGRAM_BUSINESS_ACCOUNT_ID를 등록해야 합니다.';
+const IG_MEDIA_FIELDS = 'id,caption,media_type,media_url,permalink,thumbnail_url,like_count,comments_count,timestamp';
+
+function normalizeInstagramMedia(item, pageName, pageId = null) {
+  return {
+    externalId: item.id, pageId, pageName,
+    headline: '', description: item.caption || '', body: item.caption || '', cta: '',
+    thumbnailUrl: item.media_type === 'VIDEO' ? (item.thumbnail_url || null) : (item.media_url || null),
+    adSnapshotUrl: item.permalink || null,
+    startDate: item.timestamp ? item.timestamp.slice(0, 10) : null,
+    isActive: true, flightDays: null, isLongRunning: false, platforms: ['instagram'],
+    viewCount: null, likeCount: item.like_count ?? null,
+  };
+}
+
+/**
+ * 다른 Instagram 비즈니스·크리에이터 계정의 최근 게시물 조회 (Business Discovery)
+ * - 상대 계정이 비즈니스/크리에이터 계정이어야 하며, 개인 계정은 조회되지 않습니다(Meta 제약).
+ * - 좋아요 수는 상대가 숨기지 않은 경우에만 옵니다.
+ */
+async function searchInstagramAccount({ username }) {
+  if (!instagramConfigured()) throw new Error(INSTAGRAM_NOT_CONFIGURED);
+  const clean = String(username || '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/[/?#].*$/, '');
+  if (!clean) throw new Error('조회할 Instagram 계정 아이디를 입력하세요. (예: @howtom_official)');
+  if (!/^[A-Za-z0-9._]{1,30}$/.test(clean)) throw new Error('Instagram 계정 아이디 형식이 올바르지 않습니다.');
+  const fields = `business_discovery.username(${clean}){username,name,media.limit(25){${IG_MEDIA_FIELDS}}}`;
+  const res = await fetch(`https://graph.facebook.com/v21.0/${INSTAGRAM_BUSINESS_ACCOUNT_ID}?fields=${encodeURIComponent(fields)}&access_token=${META_ACCESS_TOKEN}`);
+  const data = await res.json();
+  if (!res.ok) {
+    const msg = data?.error?.message || `Instagram 계정 조회 API HTTP ${res.status}`;
+    if (/cannot be found|does not exist|Invalid user id/i.test(msg)) throw new Error(`@${clean} 계정을 찾지 못했습니다. 비즈니스·크리에이터 계정만 조회할 수 있습니다.`);
+    throw new Error(msg);
+  }
+  const bd = data?.business_discovery;
+  const name = bd?.username ? `@${bd.username}` : `@${clean}`;
+  return (bd?.media?.data || []).map(item => normalizeInstagramMedia(item, name, bd?.id || null));
+}
 
 async function searchInstagramHashtag({ hashtag, igBusinessAccountId }) {
-  if (!instagramConfigured()) throw new Error('Instagram 연동이 설정되지 않았습니다. 관리자가 META_ACCESS_TOKEN을 등록해야 합니다.');
+  if (!instagramConfigured() && !(META_ACCESS_TOKEN && igBusinessAccountId)) throw new Error(INSTAGRAM_NOT_CONFIGURED);
   if (!hashtag) throw new Error('검색할 해시태그를 입력하세요.');
-  if (!igBusinessAccountId) throw new Error('Instagram 비즈니스 계정 ID를 입력하세요. (설정 > 매체 계정 연동에서 연결한 Instagram 계정 ID)');
+  igBusinessAccountId = igBusinessAccountId || INSTAGRAM_BUSINESS_ACCOUNT_ID;
   const clean = hashtag.replace(/^#/, '');
 
   const hashtagRes = await fetch(`https://graph.facebook.com/v21.0/ig_hashtag_search?user_id=${igBusinessAccountId}&q=${encodeURIComponent(clean)}&access_token=${META_ACCESS_TOKEN}`);
@@ -527,20 +567,12 @@ async function searchInstagramHashtag({ hashtag, igBusinessAccountId }) {
   const hashtagId = hashtagData?.data?.[0]?.id;
   if (!hashtagId) return [];
 
-  const fields = 'id,caption,media_type,media_url,permalink,thumbnail_url,like_count,comments_count,timestamp';
+  const fields = IG_MEDIA_FIELDS;
   const mediaRes = await fetch(`https://graph.facebook.com/v21.0/${hashtagId}/top_media?user_id=${igBusinessAccountId}&fields=${fields}&access_token=${META_ACCESS_TOKEN}`);
   const mediaData = await mediaRes.json();
   if (!mediaRes.ok) throw new Error(mediaData?.error?.message || `Instagram 미디어 조회 API HTTP ${mediaRes.status}`);
 
-  return (mediaData.data || []).map(item => ({
-    externalId: item.id, pageId: null, pageName: `#${clean}`,
-    headline: '', description: item.caption || '', body: item.caption || '', cta: '',
-    thumbnailUrl: item.media_type === 'VIDEO' ? (item.thumbnail_url || null) : (item.media_url || null),
-    adSnapshotUrl: item.permalink || null,
-    startDate: item.timestamp ? item.timestamp.slice(0, 10) : null,
-    isActive: true, flightDays: null, isLongRunning: false, platforms: ['instagram'],
-    viewCount: null, likeCount: item.like_count ?? null,
-  }));
+  return (mediaData.data || []).map(item => normalizeInstagramMedia(item, `#${clean}`));
 }
 
 /**
@@ -2174,6 +2206,8 @@ const server = http.createServer(async (req, res) => {
           try {
             const results = platform === 'youtube'
               ? await searchYoutubeVideos({ keyword: cleanText(body.keyword || '', 200), channelId: cleanText(body.channelId || '', 100) || undefined })
+              : platform === 'instagram' && body.mode === 'account'
+              ? await searchInstagramAccount({ username: cleanText(body.keyword || '', 120) })
               : platform === 'instagram'
               ? await searchInstagramHashtag({ hashtag: cleanText(body.keyword || '', 100), igBusinessAccountId: cleanText(body.igBusinessAccountId || '', 60) })
               : await searchMetaAdLibrary({ keyword: cleanText(body.keyword || '', 200), pageIds: Array.isArray(body.pageIds) ? body.pageIds : undefined, country: cleanText(body.country || 'KR', 5) });

@@ -8,15 +8,25 @@ import type { ReferenceBoard, SavedReference, SearchResult } from './referenceTy
 
 const fmt = (v?: string | null) => { if (!v) return '-'; const d = new Date(v); return Number.isNaN(d.getTime()) ? '-' : `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`; };
 type Platform = 'meta' | 'youtube' | 'instagram' | 'tiktok' | 'threads';
-const PLATFORM_LABEL: Record<Platform, string> = { meta: 'Meta 광고', youtube: 'YouTube 영상', instagram: 'Instagram', tiktok: 'TikTok', threads: 'Threads' };
+// 탭 순서: 실제로 검색되는 YouTube를 맨 앞(기본)으로 둡니다.
+const PLATFORM_LABEL: Record<Platform, string> = { youtube: 'YouTube 영상', instagram: 'Instagram', meta: 'Meta 광고', tiktok: 'TikTok', threads: 'Threads' };
+// Meta 광고는 신원 확인 이슈로 API 검색 대신 Meta 광고 라이브러리 웹사이트로 연결합니다.
+// (Meta API는 EU 밖 광고 중 사회 이슈·정치 광고만 돌려줘서, 한국 업종 광고는 API로 볼 수 없습니다.)
+const LINK_ONLY: Platform[] = ['meta'];
+function adLibraryUrl(platform: Platform, keyword: string) {
+  const params = new URLSearchParams({ active_status: 'active', ad_type: 'all', country: 'KR', media_type: 'all', search_type: 'keyword_unordered', q: keyword });
+  return `https://www.facebook.com/ads/library/?${params.toString()}`;
+}
 
 export function ReferenceExplorePage() {
   const navigate = useNavigate();
   const { advertisers, selectedId } = useAdvertiserContext();
   const [connectorStatus, setConnectorStatus] = useState<{ meta: boolean; youtube: boolean; instagram: boolean; tiktok: boolean; threads: boolean } | null>(null);
-  const [platform, setPlatform] = useState<Platform>('meta');
+  const [platform, setPlatform] = useState<Platform>('youtube');
   const [keyword, setKeyword] = useState('');
-  const [igBusinessAccountId, setIgBusinessAccountId] = useState('');
+  // Instagram: 하우투엠 비즈니스 계정(서버 INSTAGRAM_BUSINESS_ACCOUNT_ID)으로 조회합니다.
+  // account = 다른 비즈니스 계정의 최근 게시물, hashtag = 해시태그 인기 게시물
+  const [igMode, setIgMode] = useState<'account' | 'hashtag'>('account');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [searchError, setSearchError] = useState('');
@@ -31,13 +41,14 @@ export function ReferenceExplorePage() {
   useEffect(() => { loadSaved(); referencesApi.boards().then(setBoards).catch(() => setBoards([])); }, [selectedId]);
   const platformConfigured = connectorStatus?.[platform];
   const notYetSupported = platform === 'tiktok' || platform === 'threads';
+  const linkOnly = LINK_ONLY.includes(platform);
+  const openAdLibrary = () => window.open(adLibraryUrl(platform, keyword.trim()), '_blank', 'noopener,noreferrer');
 
   const runSearch = async () => {
     if (!keyword.trim()) { setSearchError('검색어를 입력하세요.'); return; }
-    if (platform === 'instagram' && !igBusinessAccountId.trim()) { setSearchError('Instagram 비즈니스 계정 ID를 입력하세요.'); return; }
     setSearching(true); setSearchError(''); setResults(null);
     try {
-      const res = await referencesApi.search({ platform, keyword: keyword.trim(), igBusinessAccountId: igBusinessAccountId.trim() || undefined });
+      const res = await referencesApi.search({ platform, keyword: keyword.trim(), mode: platform === 'instagram' ? igMode : undefined });
       if (res.status === 'error') setSearchError(res.error || '검색에 실패했습니다.');
       else setResults(res.results || []);
     } catch (e) { setSearchError(e instanceof Error ? e.message : '검색에 실패했습니다.'); }
@@ -82,7 +93,7 @@ export function ReferenceExplorePage() {
 
   return (
     <div className="content-system-page">
-      <PageHeader title="레퍼런스 탐색" description="Meta 광고, YouTube 영상, Instagram 콘텐츠에서 참고할 자료를 검색하고 저장합니다." />
+      <PageHeader title="레퍼런스 탐색" description="YouTube 영상을 검색해 저장하고, Meta·Instagram 광고는 Meta 광고 라이브러리에서 바로 확인합니다." />
       {notice && <div className="content-notice">{notice}</div>}
 
       <div className="content-quick-tabs">
@@ -95,30 +106,34 @@ export function ReferenceExplorePage() {
             ? 'Threads는 Meta 공식 keyword_search API가 존재하지만, HOWTOM 커넥터가 아직 준비되지 않았습니다(연동 필요). 플랫폼 자체가 불가능한 것은 아닙니다.'
             : 'TikTok Commercial Content API는 현재 EU 지역 데이터만 제공하고 연구자 승인제로 운영되어, 한국 상업 광고주 대상인 HOWTOM에서 바로 사용하기 어렵습니다(연동 필요, 자격·지역 요건 재확인 필요).'}
         </div>
+      ) : linkOnly ? (
+        <div className="content-notice" style={{ background: '#EEF0FF', color: '#3730A3' }}>
+          Meta 광고는 신원 확인 이슈로 Studio 안에서 바로 검색하지 않고, <b>Meta 광고 라이브러리</b>로 연결합니다.
+          키워드를 입력하고 "광고 라이브러리에서 보기"를 누르면 새 탭에서 한국에 게재 중인 Facebook·Instagram 광고를 볼 수 있습니다.
+        </div>
       ) : connectorStatus && platformConfigured === false && (
         <div className="content-notice" style={{ background: '#fef2f2', color: '#b91c1c' }}>
           {platform === 'meta' && <>Meta 광고 라이브러리 연동이 아직 설정되지 않았습니다. 관리자가 신원 확인을 마친 계정의 <code>META_AD_LIBRARY_ACCESS_TOKEN</code>을 등록해야 검색이 가능합니다.</>}
           {platform === 'youtube' && <>YouTube 연동이 아직 설정되지 않았습니다. 관리자가 <code>YOUTUBE_API_KEY</code>(YouTube Data API v3)를 등록해야 검색이 가능합니다.</>}
-          {platform === 'instagram' && <>Instagram 연동이 아직 설정되지 않았습니다. 관리자가 <code>META_ACCESS_TOKEN</code>을 등록해야 검색이 가능합니다.</>}
+          {platform === 'instagram' && <>Instagram 연동이 아직 설정되지 않았습니다. 관리자가 <code>META_ACCESS_TOKEN</code>과 <code>INSTAGRAM_BUSINESS_ACCOUNT_ID</code>(하우투엠 비즈니스 계정)를 등록해야 검색이 가능합니다.</>}
         </div>
       )}
 
       {!notYetSupported && (
         <section className="cs-card content-toolbar">
-          <div className="content-search" style={{ flex: 1 }}><Search size={16} /><input value={keyword} onChange={e => setKeyword(e.target.value)} onKeyDown={e => e.key === 'Enter' && runSearch()} placeholder={platform === 'instagram' ? '검색할 해시태그 (예: 다이어트보조제)' : '검색할 키워드 (예: 다이어트 보조제)'} /></div>
-          {platform === 'instagram' && <input value={igBusinessAccountId} onChange={e => setIgBusinessAccountId(e.target.value)} placeholder="IG 비즈니스 계정 ID" style={{ width: 180, border: '1px solid var(--border)', borderRadius: 9, padding: '9px 12px' }} />}
-          <button className="cs-btn cs-btn-primary" onClick={runSearch} disabled={searching || platformConfigured === false}>{searching ? '검색 중...' : '검색'}</button>
-          {/* Meta 광고 라이브러리 API는 EU 밖(한국 포함)에서 일반 상업 광고를 돌려주지 않습니다(사회 이슈·정치 광고만).
-              그래서 같은 키워드로 Meta 광고 라이브러리 웹사이트를 새 탭에서 바로 열 수 있게 합니다. */}
-          {platform === 'meta' && (
-            <a
-              className="cs-btn"
-              href={`https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=KR&media_type=all&search_type=keyword_unordered&q=${encodeURIComponent(keyword.trim())}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
+          {platform === 'instagram' && (
+            <div className="cs-tabs" style={{ marginBottom: 0 }} role="tablist" aria-label="Instagram 검색 방식">
+              <a href="#" className={igMode === 'account' ? 'active' : ''} onClick={e => { e.preventDefault(); setIgMode('account'); setResults(null); setSearchError(''); }}>계정</a>
+              <a href="#" className={igMode === 'hashtag' ? 'active' : ''} onClick={e => { e.preventDefault(); setIgMode('hashtag'); setResults(null); setSearchError(''); }}>해시태그</a>
+            </div>
+          )}
+          <div className="content-search" style={{ flex: 1 }}><Search size={16} /><input value={keyword} onChange={e => setKeyword(e.target.value)} onKeyDown={e => e.key === 'Enter' && (linkOnly ? openAdLibrary() : runSearch())} placeholder={platform === 'instagram' ? (igMode === 'account' ? '비즈니스 계정 아이디 (예: @brand_official)' : '해시태그 (예: 다이어트보조제)') : '검색할 키워드 (예: 다이어트 보조제)'} /></div>
+          {linkOnly ? (
+            <a className="cs-btn cs-btn-primary" href={adLibraryUrl(platform, keyword.trim())} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={15} /> 광고 라이브러리에서 보기
             </a>
+          ) : (
+            <button className="cs-btn cs-btn-primary" onClick={runSearch} disabled={searching || platformConfigured === false}>{searching ? '검색 중...' : '검색'}</button>
           )}
         </section>
       )}
