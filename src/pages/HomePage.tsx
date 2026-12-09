@@ -1,41 +1,60 @@
 import { Link } from 'react-router-dom';
+import { Archive, ArrowRight, Megaphone, PenLine, Search, Sparkles, Video } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useAdvertiserContext } from '../context/AdvertiserContext';
 
+const QUICK = [
+  { to: '/references', icon: Search, title: '레퍼런스 찾기', desc: 'Meta 광고 라이브러리·인스타그램·유튜브에서 잘 되는 광고를 모읍니다.' },
+  { to: '/production/blog', icon: PenLine, title: '블로그 만들기', desc: '업종에 맞는 블로그 원고 초안을 AI가 씁니다.' },
+  { to: '/production/ad', icon: Megaphone, title: '광고 만들기', desc: '레퍼런스를 바탕으로 광고 문구와 소재를 기획합니다.' },
+  { to: '/production/video-script', icon: Video, title: '영상 대본 만들기', desc: '릴스·쇼츠용 영상 대본을 만듭니다.' },
+];
+
+const FLOW = ['레퍼런스 수집', 'AI 분석', '제작', '보관·일정 관리'];
+
 export function HomePage() {
+  const { user } = useAuth();
   const { selected, isAllSelected, advertisers } = useAdvertiserContext();
 
+  const scope = isAllSelected
+    ? `전체 광고주${advertisers.length ? ` ${advertisers.length}곳` : ''}`
+    : selected
+      ? selected.name
+      : '등록된 광고주 없음';
+
   return (
-    <div>
-      <h1 style={{ fontSize: 22, marginBottom: 4 }}>HOWTOM 콘텐츠 제작소</h1>
-      <p style={{ color: 'var(--text-muted)', marginBottom: 24 }}>
-        {isAllSelected
-          ? `현재 범위: 전체 광고주${advertisers.length ? ` (${advertisers.length}개)` : ''}`
-          : selected
-            ? `현재 광고주: ${selected.name}`
-            : '등록된 광고주가 없습니다.'}
-      </p>
+    <div className="cs-home">
+      <section className="cs-home-hero">
+        <div>
+          <div className="cs-home-eyebrow"><Sparkles size={14} /> HOWTOM Studio · 콘텐츠 제작소</div>
+          <h1>안녕하세요, {user?.name || '관리자'}님!</h1>
+          <p>잘 되는 광고를 찾고, AI로 바로 만듭니다.</p>
+        </div>
+        <div className="cs-home-scope"><span>현재 범위</span><b>{scope}</b></div>
+      </section>
 
-      {/* 아래 3개 수치는 레퍼런스/다른 제작물 기능은 아직 이전 전이므로
-          실제 데이터가 없습니다. 가짜 숫자를 채우지 않고, PHASE 2 이후 실데이터로 연결됩니다. */}
-      <div className="cs-kpi-grid">
-        <div className="cs-kpi-card"><span>저장한 레퍼런스</span><b>—</b></div>
-        <div className="cs-kpi-card"><span>이번 주 제작물</span><b>—</b></div>
-        <div className="cs-kpi-card"><span>진행중 콘텐츠</span><b>—</b></div>
-      </div>
-
-      <h2 style={{ fontSize: 15, marginBottom: 10 }}>빠른 실행</h2>
+      <h2 className="cs-home-title">무엇을 만들까요?</h2>
       <div className="cs-quick-grid">
-        <Link className="cs-quick-btn" to="/references">레퍼런스 찾기</Link>
-        <Link className="cs-quick-btn" to="/production/ad">광고 만들기</Link>
-        <Link className="cs-quick-btn" to="/production/blog">블로그 만들기</Link>
-        <Link className="cs-quick-btn" to="/production/video-script">영상 대본 만들기</Link>
+        {QUICK.map(({ to, icon: Icon, title, desc }) => (
+          <Link key={to} className="cs-quick-btn" to={to}>
+            <span className="cs-quick-icon"><Icon size={20} /></span>
+            <b>{title}</b>
+            <small>{desc}</small>
+            <span className="cs-quick-go">시작하기 <ArrowRight size={14} /></span>
+          </Link>
+        ))}
       </div>
 
-      <div className="cs-card cs-stub-card">
-        <b>PHASE 2B · 블로그 + 광고 제작 이전 완료</b>
-        블로그 제작과 광고 제작은 실제 PostgreSQL 데이터로 사용할 수 있습니다.<br/>
-        영상 대본·문서·보관함·템플릿 등은 승인 후 하나씩 이전합니다.
-      </div>
+      <section className="cs-card cs-home-flow">
+        <div>
+          <h2>Studio 작업 흐름</h2>
+          <p>만든 결과물은 모두 제작물 보관함에 쌓이고, 콘텐츠 캘린더에서 일정을 관리합니다.</p>
+        </div>
+        <ol>
+          {FLOW.map((step, i) => <li key={step}><em>{String(i + 1).padStart(2, '0')}</em>{step}</li>)}
+        </ol>
+        <Link className="cs-btn" to="/library"><Archive size={15} /> 제작물 보관함 열기</Link>
+      </section>
     </div>
   );
 }

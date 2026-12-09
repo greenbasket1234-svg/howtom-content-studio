@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { FileText, Image as ImageIcon, Plus, Search, Trash2, Video } from 'lucide-react';
+import { NavLink } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
 import { useAdvertiserContext } from '../../context/AdvertiserContext';
 import { assetsApi, type AssetType, type ContentAsset } from './assetsApi';
@@ -42,6 +43,11 @@ export function AssetsPage({ assetType }: { assetType: AssetType }) {
   return (
     <div className="content-system-page">
       <PageHeader title={`${config.title} 자산`} description={`광고주별 ${config.title} 자산의 URL과 태그를 등록해두고 제작 시 참고합니다.`} action={<button className="cs-btn cs-btn-primary" onClick={() => setOpen(true)}><Plus size={15} /> 자산 등록</button>} />
+      <div className="cs-tabs" role="tablist" aria-label="자산 종류">
+        <NavLink to="/assets/images" className={({ isActive }) => isActive ? 'active' : ''}><ImageIcon size={15} /> 이미지</NavLink>
+        <NavLink to="/assets/videos" className={({ isActive }) => isActive ? 'active' : ''}><Video size={15} /> 영상</NavLink>
+        <NavLink to="/assets/documents" className={({ isActive }) => isActive ? 'active' : ''}><FileText size={15} /> 문서</NavLink>
+      </div>
       {notice && <div className="content-notice">{notice}</div>}
       <section className="cs-card content-toolbar"><div className="content-search"><Search size={16} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="이름·태그 검색" /></div></section>
 
