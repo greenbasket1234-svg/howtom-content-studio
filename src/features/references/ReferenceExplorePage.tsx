@@ -93,7 +93,7 @@ export function ReferenceExplorePage() {
 
   return (
     <div className="content-system-page">
-      <PageHeader title="레퍼런스 탐색" description="YouTube 영상을 검색해 저장하고, Meta·Instagram 광고는 Meta 광고 라이브러리에서 바로 확인합니다." />
+      <PageHeader title="레퍼런스 탐색" description="YouTube 영상과 Instagram 게시물을 검색해 저장하고, Meta 광고는 Meta 광고 라이브러리에서 바로 확인합니다." />
       {notice && <div className="content-notice">{notice}</div>}
 
       <div className="content-quick-tabs">
