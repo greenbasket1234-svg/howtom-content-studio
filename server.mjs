@@ -519,6 +519,40 @@ const INSTAGRAM_BUSINESS_ACCOUNT_ID = (process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID
 function instagramConfigured() { return Boolean(META_ACCESS_TOKEN && INSTAGRAM_BUSINESS_ACCOUNT_ID); }
 const INSTAGRAM_NOT_CONFIGURED = 'Instagram 연동이 설정되지 않았습니다. 관리자가 META_ACCESS_TOKEN과 INSTAGRAM_BUSINESS_ACCOUNT_ID를 등록해야 합니다.';
 const IG_MEDIA_FIELDS = 'id,caption,media_type,media_url,permalink,thumbnail_url,like_count,comments_count,timestamp';
+const IG_WRONG_ID_MESSAGE = 'INSTAGRAM_BUSINESS_ACCOUNT_ID 값이 Instagram 비즈니스 계정 ID가 아닙니다. Facebook 페이지 ID나 개인 ID가 아니라, Graph API 탐색기에서 me/accounts?fields=name,instagram_business_account 로 조회한 instagram_business_account.id(보통 17841로 시작)를 Railway에 넣어 주세요.';
+
+/**
+ * 환경변수에 Instagram 계정 ID 대신 Facebook 페이지 ID가 들어간 경우가 많아서,
+ * 페이지 ID면 그 페이지에 연결된 Instagram 비즈니스 계정 ID로 자동으로 바꿔 씁니다.
+ * 결과는 서버가 켜져 있는 동안 기억합니다.
+ */
+let resolvedIgUserId = null;
+async function resolveInstagramUserId(rawId) {
+  const id = String(rawId || '').trim();
+  if (!id) return id;
+  if (id === INSTAGRAM_BUSINESS_ACCOUNT_ID && resolvedIgUserId) return resolvedIgUserId;
+  let result = id;
+  try {
+    const res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(id)}?fields=instagram_business_account&access_token=${META_ACCESS_TOKEN}`);
+    const data = await res.json();
+    if (res.ok) {
+      // 페이지 ID였다면 연결된 IG 계정이 나옵니다. 연결된 계정이 없으면 안내합니다.
+      if (data?.instagram_business_account?.id) result = data.instagram_business_account.id;
+      else throw new Error('입력한 ID는 Facebook 페이지인데, 이 페이지에 연결된 Instagram 비즈니스 계정이 없습니다. 인스타 앱의 계정 센터에서 페이지와 인스타 계정을 연결해 주세요.');
+    }
+    // res.ok가 아니면(IG 계정 노드에는 이 필드가 없음) 원래 ID를 그대로 씁니다.
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('입력한 ID는')) throw error;
+  }
+  if (id === INSTAGRAM_BUSINESS_ACCOUNT_ID) resolvedIgUserId = result;
+  return result;
+}
+function explainInstagramError(msg) {
+  if (/nonexisting field \((business_discovery|ig_hashtag_search)\)|Unsupported get request|does not exist, cannot be loaded/i.test(msg)) return IG_WRONG_ID_MESSAGE;
+  if (/Error validating access token|Session has expired|access token/i.test(msg)) return `Instagram 토큰이 만료됐거나 올바르지 않습니다. Railway의 META_ACCESS_TOKEN을 새 토큰으로 바꿔 주세요. (Meta 응답: ${msg})`;
+  if (/permission|\(#10\)|\(#200\)/i.test(msg)) return `토큰에 필요한 권한이 없습니다. instagram_basic, instagram_manage_insights, pages_show_list, pages_read_engagement 권한으로 다시 발급해 주세요. (Meta 응답: ${msg})`;
+  return msg;
+}
 
 function normalizeInstagramMedia(item, pageName, pageId = null) {
   return {
@@ -543,12 +577,14 @@ async function searchInstagramAccount({ username }) {
   if (!clean) throw new Error('조회할 Instagram 계정 아이디를 입력하세요. (예: @howtom_official)');
   if (!/^[A-Za-z0-9._]{1,30}$/.test(clean)) throw new Error('Instagram 계정 아이디 형식이 올바르지 않습니다.');
   const fields = `business_discovery.username(${clean}){username,name,media.limit(25){${IG_MEDIA_FIELDS}}}`;
-  const res = await fetch(`https://graph.facebook.com/v21.0/${INSTAGRAM_BUSINESS_ACCOUNT_ID}?fields=${encodeURIComponent(fields)}&access_token=${META_ACCESS_TOKEN}`);
+  const igUserId = await resolveInstagramUserId(INSTAGRAM_BUSINESS_ACCOUNT_ID);
+  const res = await fetch(`https://graph.facebook.com/v21.0/${igUserId}?fields=${encodeURIComponent(fields)}&access_token=${META_ACCESS_TOKEN}`);
   const data = await res.json();
   if (!res.ok) {
     const msg = data?.error?.message || `Instagram 계정 조회 API HTTP ${res.status}`;
-    if (/cannot be found|does not exist|Invalid user id/i.test(msg)) throw new Error(`@${clean} 계정을 찾지 못했습니다. 비즈니스·크리에이터 계정만 조회할 수 있습니다.`);
-    throw new Error(msg);
+    if (/nonexisting field/i.test(msg)) throw new Error(IG_WRONG_ID_MESSAGE);
+    if (/cannot be found|Invalid user id|\(#110\)/i.test(msg)) throw new Error(`@${clean} 계정을 찾지 못했습니다. 비즈니스·크리에이터 계정만 조회할 수 있습니다.`);
+    throw new Error(explainInstagramError(msg));
   }
   const bd = data?.business_discovery;
   const name = bd?.username ? `@${bd.username}` : `@${clean}`;
@@ -558,12 +594,12 @@ async function searchInstagramAccount({ username }) {
 async function searchInstagramHashtag({ hashtag, igBusinessAccountId }) {
   if (!instagramConfigured() && !(META_ACCESS_TOKEN && igBusinessAccountId)) throw new Error(INSTAGRAM_NOT_CONFIGURED);
   if (!hashtag) throw new Error('검색할 해시태그를 입력하세요.');
-  igBusinessAccountId = igBusinessAccountId || INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  igBusinessAccountId = await resolveInstagramUserId(igBusinessAccountId || INSTAGRAM_BUSINESS_ACCOUNT_ID);
   const clean = hashtag.replace(/^#/, '');
 
   const hashtagRes = await fetch(`https://graph.facebook.com/v21.0/ig_hashtag_search?user_id=${igBusinessAccountId}&q=${encodeURIComponent(clean)}&access_token=${META_ACCESS_TOKEN}`);
   const hashtagData = await hashtagRes.json();
-  if (!hashtagRes.ok) throw new Error(hashtagData?.error?.message || `Instagram 해시태그 검색 API HTTP ${hashtagRes.status}`);
+  if (!hashtagRes.ok) throw new Error(explainInstagramError(hashtagData?.error?.message || `Instagram 해시태그 검색 API HTTP ${hashtagRes.status}`));
   const hashtagId = hashtagData?.data?.[0]?.id;
   if (!hashtagId) return [];
 
