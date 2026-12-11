@@ -1,7 +1,7 @@
 import { apiFetch } from '../../context/AuthContext';
 
 export type AssetType = 'image' | 'video' | 'document';
-export type ContentAsset = { id: string; advertiserId: string | null; advertiserName?: string | null; assetType: AssetType; name: string; url: string | null; tags: string[]; memo?: string | null; content?: string | null; createdAt: string };
+export type ContentAsset = { id: string; advertiserId: string | null; advertiserName?: string | null; assetType: AssetType; name: string; url: string | null; tags: string[]; memo?: string | null; content?: string | null; warning?: string; createdAt: string };
 
 export const assetsApi = {
   list: (assetType: AssetType, advertiserId?: string) => apiFetch<ContentAsset[]>(`/api/assets?type=${assetType}${advertiserId ? `&advertiserId=${encodeURIComponent(advertiserId)}` : ''}`),

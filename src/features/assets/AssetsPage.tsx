@@ -38,6 +38,7 @@ export function AssetsPage({ assetType }: { assetType: AssetType }) {
     if (!name) { setNotice('이름을 입력하세요.'); return; }
     if (!hasFile && !url && !content) { setNotice(assetType === 'document' ? '파일, URL, 본문 중 하나는 입력하세요.' : '파일을 올리거나 URL을 입력하세요.'); return; }
     setSaving(true); setNotice('');
+    let warning = '';
     try {
       if (hasFile) {
         const form = new FormData();
@@ -47,9 +48,10 @@ export function AssetsPage({ assetType }: { assetType: AssetType }) {
         form.append('file', file as File);
         await assetsApi.upload(form);
       } else {
-        await assetsApi.create({ assetType, name, url: url || undefined, advertiserId: String(f.get('advertiserId') || '') || undefined, tags: String(f.get('tags') || '').split(',').map(x => x.trim()).filter(Boolean), memo: String(f.get('memo') || '') || undefined, content: content || undefined });
+        warning = (await assetsApi.create({ assetType, name, url: url || undefined, advertiserId: String(f.get('advertiserId') || '') || undefined, tags: String(f.get('tags') || '').split(',').map(x => x.trim()).filter(Boolean), memo: String(f.get('memo') || '') || undefined, content: content || undefined }))?.warning || '';
       }
       setOpen(false); load();
+      if (warning) setNotice(warning);
     } catch (e) { setNotice(e instanceof Error ? e.message : '등록하지 못했습니다.'); }
     finally { setSaving(false); }
   };
@@ -97,8 +99,10 @@ export function AssetsPage({ assetType }: { assetType: AssetType }) {
             <div className="content-modal-head"><div><h3>{config.title} 자산 등록</h3><p>{assetType === 'image' ? '파일을 올리거나 URL을 입력하세요. 광고주를 지정하면 블로그 사진 라이브러리에 바로 나타납니다.' : assetType === 'document' ? 'TXT·MD·CSV 파일을 올리거나 본문을 붙여 넣으세요. 블로그 참고자료로 불러올 수 있습니다.' : 'URL을 등록해두면 제작 시 참고할 수 있습니다.'}</p></div></div>
             <div className="content-form-grid">
               <label className="span2">이름<input name="name" placeholder={canUpload ? '비우면 파일 이름을 씁니다' : ''} /></label>
-              {canUpload && <label className="span2">파일 올리기<input name="file" type="file" accept={assetType === 'image' ? 'image/jpeg,image/png,image/webp,image/gif' : '.txt,.md,.csv,text/plain,text/markdown,text/csv'} /></label>}
-              <label className="span2">{config.title} URL{canUpload ? ' (파일 대신)' : ''}<input name="url" type="url" placeholder="https://..." /></label>
+              <label className="span2">{config.title} 링크<input name="url" type="url" placeholder={assetType === 'video' ? 'https://...' : 'https://drive.google.com/file/d/...'} />
+                {canUpload && <small style={{ color: 'var(--text-muted)', fontSize: 11.5, lineHeight: 1.5 }}>구글 드라이브에서 파일을 하나씩 열어 공유 → <b>"링크가 있는 모든 사용자"</b>(뷰어)로 바꾼 뒤 링크를 붙여 넣으세요. 폴더 링크는 안 됩니다.{assetType === 'document' ? ' 구글 문서·TXT 파일은 본문을 자동으로 읽어 옵니다.' : ''}</small>}
+              </label>
+              {canUpload && <label className="span2">또는 파일 직접 올리기 <small style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(서버 저장공간 사용)</small><input name="file" type="file" accept={assetType === 'image' ? 'image/jpeg,image/png,image/webp,image/gif' : '.txt,.md,.csv,text/plain,text/markdown,text/csv'} /></label>}
               {assetType === 'document' && <label className="span2">본문 (PDF·워드는 내용을 복사해 붙여 넣기)<textarea name="content" rows={5} placeholder="블로그 참고자료로 쓸 내용을 붙여 넣으세요." /></label>}
               <label>광고주<select name="advertiserId" defaultValue={selectedId || ''}><option value="">공통</option>{advertisers.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
               <label>태그<input name="tags" placeholder="쉼표로 구분" /></label>

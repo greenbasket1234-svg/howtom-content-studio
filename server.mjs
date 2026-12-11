@@ -337,6 +337,40 @@ async function ensureAssetTables() {
   `);
 }
 
+// ── 구글 드라이브 공유 링크 처리 ─────────────────────────────────────────
+// 드라이브 '보기' 링크(…/file/d/ID/view)는 HTML 페이지라 <img>에 바로 못 씁니다.
+// 파일 ID를 뽑아 이미지로 바로 열리는 썸네일 주소로 바꿉니다. 파일은 '링크가 있는 모든 사용자'로 공유돼야 합니다.
+function googleDriveFileId(url) {
+  const u = String(url || '').trim();
+  if (!/^https:\/\/(drive|docs)\.google\.com\//.test(u)) return null;
+  const m = u.match(/\/(?:file|document|spreadsheets|presentation)\/d\/([a-zA-Z0-9_-]{10,})/) || u.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  return m ? m[1] : null;
+}
+function isGoogleDriveFolder(url) { return /^https:\/\/drive\.google\.com\/(drive\/(u\/\d+\/)?folders|embeddedfolderview)/.test(String(url || '').trim()); }
+function normalizeImageUrl(url) {
+  const id = googleDriveFileId(url);
+  return id && /drive\.google\.com/.test(url) ? `https://drive.google.com/thumbnail?id=${id}&sz=w1600` : url;
+}
+// 구글 문서/드라이브 텍스트 파일 링크에서 본문을 읽어 옵니다(공개 공유 필요). 실패하면 null.
+async function fetchGoogleDocText(url) {
+  const id = googleDriveFileId(url);
+  if (!id) return null;
+  const target = /docs\.google\.com\/document\//.test(url)
+    ? `https://docs.google.com/document/d/${id}/export?format=txt`
+    : /docs\.google\.com\/spreadsheets\//.test(url)
+      ? `https://docs.google.com/spreadsheets/d/${id}/export?format=csv`
+      : `https://drive.google.com/uc?export=download&id=${id}`;
+  try {
+    const r = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return null;
+    const ct = r.headers.get('content-type') || '';
+    if (!/text\/(plain|csv|markdown)|application\/(json|csv)/.test(ct)) return null; // 로그인 페이지·PDF 등은 건너뜀
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 2 * 1024 * 1024) return null;
+    return extractDocumentText({ name: 'drive.txt', mime: 'text/plain', data: buf }) || null;
+  } catch { return null; }
+}
+
 // ── 자산(content_assets) ↔ 블로그 사진 라이브러리 연결 ──────────────────
 // 자산 페이지에 등록한 이미지(URL 있는 것)를 블로그 사진 라이브러리와 같은 모양으로 돌려줍니다.
 // advertiserIds가 배열이면 그 광고주 자산만, null이면 전체(공통 자산 포함)입니다.
@@ -350,7 +384,7 @@ async function listStudioImageAssets(tenantId, advertiserIds) {
        FROM content_assets WHERE tenant_id=$1 AND asset_type='image' AND url IS NOT NULL AND url <> ''${scope}
       ORDER BY created_at DESC LIMIT 300`, params).catch(() => ({ rows: [] }));
   return r.rows.map(a => ({
-    assetId: a.id, advertiserId: a.advertiserId || '', name: a.name, url: a.url,
+    assetId: a.id, advertiserId: a.advertiserId || '', name: a.name, url: normalizeImageUrl(a.url),
     tags: Array.isArray(a.tags) ? a.tags : [], caption: a.memo || '',
     createdAt: a.createdAt, source: 'studio-asset',
   }));
@@ -2350,7 +2384,7 @@ const server = http.createServer(async (req, res) => {
           const advFilter = cleanText(q.get('advertiserId') || '', 120);
           if (advFilter) { params.push(advFilter); clauses.push(`(advertiser_id::text = $${params.length} OR advertiser_id IS NULL)`); }
           const r = await pgPool.query(`SELECT ca.id, ca.advertiser_id::text as "advertiserId", adv.name as "advertiserName", ca.asset_type as "assetType", ca.name, ca.url, ca.tags, ca.memo, ca.content, ca.created_at as "createdAt" FROM content_assets ca LEFT JOIN advertisers adv ON adv.id = ca.advertiser_id WHERE ${clauses.map(c => c.replace(/\b(tenant_id|asset_type|advertiser_id)\b/g, 'ca.$1')).join(' AND ')} ORDER BY ca.created_at DESC`, params);
-          return sendJson(res, 200, r.rows);
+          return sendJson(res, 200, r.rows.map(a => a.assetType === 'image' && a.url ? { ...a, url: normalizeImageUrl(a.url) } : a));
         }
 
         // ── 자산 파일 업로드: 이미지(리사이즈 후 저장) · 문서(텍스트 추출) ──
@@ -2429,10 +2463,19 @@ const server = http.createServer(async (req, res) => {
             const advRes = await pgPool.query(`SELECT id, name FROM advertisers WHERE tenant_id=$1 AND id::text=$2`, [tenantId, body.advertiserId]);
             if (advRes.rows[0]) { advertiserUuid = advRes.rows[0].id; advertiserName = advRes.rows[0].name; }
           }
-          const content = assetType === 'document' ? (cleanText(body.content || '', 50000) || null) : null;
+          let url = cleanText(body.url || '', 1000) || null;
+          if (url && isGoogleDriveFolder(url)) return sendJson(res, 400, { error: '구글 드라이브 폴더 링크는 쓸 수 없습니다. 파일을 하나씩 열어 "링크 복사"한 주소를 넣어 주세요.' });
+          if (url && assetType === 'image') url = normalizeImageUrl(url);
+          let content = assetType === 'document' ? (cleanText(body.content || '', 50000) || null) : null;
+          let warning;
+          if (assetType === 'document' && !content && url && googleDriveFileId(url)) {
+            // 구글 문서·드라이브 텍스트 파일이면 본문을 읽어 와 참고자료로 쓸 수 있게 저장합니다.
+            content = cleanText(await fetchGoogleDocText(url) || '', 50000) || null;
+            if (!content) warning = '링크는 저장했지만 본문을 읽지 못했습니다. 공유를 "링크가 있는 모든 사용자"로 바꾸거나, 내용을 본문 칸에 붙여 넣어 주세요(구글 문서·TXT만 자동으로 읽습니다).';
+          }
           await pgPool.query(`INSERT INTO content_assets (id, tenant_id, advertiser_id, asset_type, name, url, tags, memo, content) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-            [id, tenantId, advertiserUuid, assetType, name, cleanText(body.url || '', 1000) || null, tags, cleanText(body.memo || '', 1000) || null, content]);
-          return sendJson(res, 201, { id, advertiserId: advertiserUuid, advertiserName, assetType, name, url: body.url || null, tags, memo: body.memo || null, content, createdAt: new Date().toISOString() });
+            [id, tenantId, advertiserUuid, assetType, name, url, tags, cleanText(body.memo || '', 1000) || null, content]);
+          return sendJson(res, 201, { id, advertiserId: advertiserUuid, advertiserName, assetType, name, url, tags, memo: body.memo || null, content, warning, createdAt: new Date().toISOString() });
         }
         const assetMatch = pathname.match(/^\/api\/assets\/([^/]+)$/);
         if (assetMatch && req.method === 'DELETE') {
