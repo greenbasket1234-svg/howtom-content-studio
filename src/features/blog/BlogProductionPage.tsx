@@ -341,7 +341,7 @@ export function BlogProductionPage(){
   const autopostIndustrySupported=aiStatus?.provider!=='autopost-pro'||AUTOPOST_SUPPORTED.includes(advertiserAutopostCode);
   const autopostMissingBizNo=aiStatus?.provider==='autopost-pro'&&!currentAdvertiser?.business_reg_no;
   return <div className="blog26-page">
-    <PageHeader title="블로그 제작" description="광고주 정보·문체·자산·SEO·업종별 규정 검수를 한 워크스페이스에서 관리합니다." action={<div className="blog26-head-actions"><button className="btn secondary" onClick={()=>setParams({})}><ChevronLeft size={15}/> 목록</button><button className="btn secondary" onClick={()=>exportFile('txt')}><FileDown size={15}/> TXT</button><button className="btn secondary" onClick={()=>exportFile('html')}><FileDown size={15}/> HTML</button><button className="btn secondary" onClick={()=>setIntegrationOpen(true)}><Link2 size={15}/> 외부 연동</button>{integration&&<button className="btn secondary" onClick={()=>void sendExternal()}><ExternalLink size={15}/> 외부 업체로 보내기</button>}<button className="btn primary" onClick={()=>void save()}><Save size={15}/> 서버 저장</button></div>}/>
+    <PageHeader title="블로그 제작" description="광고주 정보·문체·자산·SEO·업종별 규정 검수를 한 워크스페이스에서 관리합니다." action={<div className="blog26-head-actions"><button className="btn secondary" onClick={()=>setParams({})}><ChevronLeft size={15}/> 목록</button><div className="blog26-btn-group" role="group" aria-label="내보내기"><button className="btn secondary" onClick={()=>exportFile('txt')} title="TXT로 내보내기"><FileDown size={15}/> TXT</button><button className="btn secondary" onClick={()=>exportFile('html')} title="HTML로 내보내기">HTML</button></div><button className="btn secondary" onClick={()=>setIntegrationOpen(true)}><Link2 size={15}/> 외부 연동</button>{integration&&<button className="btn secondary" onClick={()=>void sendExternal()}><ExternalLink size={15}/> 외부 업체로 보내기</button>}<button className="btn primary" onClick={()=>void save()}><Save size={15}/> 서버 저장</button></div>}/>
     <AutopostProStatusBanner aiStatus={aiStatus}/>
     {notice&&<div className="blog26-notice">{notice}<button onClick={()=>setNotice('')}>×</button></div>}
     {photoWarnings.length>0&&<div style={{background:'#fffbeb',border:'1px solid #fcd34d',borderRadius:8,padding:'10px 14px',margin:'8px 0',fontSize:12}}>
@@ -441,20 +441,20 @@ export function BlogProductionPage(){
       </aside>
 
       <main className="blog26-editor card">
-        <div className="blog26-panel-title"><div><small>STEP 2</small><h3>초안·편집</h3></div><div className={`blog26-status ${statusTone(project.status)}`}>{STATUS_LABEL[project.status]||project.status}</div></div>
-        <div className="blog26-workflow-row"><label>콘텐츠 상태<select value={project.status} onChange={e=>patchLocal({status:e.target.value as BlogProject['status']})}>{Object.entries(STATUS_LABEL).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><label>발행 URL<input value={project.publishedUrl||''} onChange={e=>patchLocal({publishedUrl:e.target.value})} placeholder="발행 후 URL 입력 (선택)"/></label></div>
-        <section className="blog26-title-section"><label>최종 제목<input value={project.selectedTitle} onChange={e=>patchLocal({selectedTitle:e.target.value})} placeholder="제목을 입력하거나 초안을 생성하세요." disabled={project.medicalReview.locked}/></label>{project.titleOptions.length>0&&<div className="blog26-title-options">{project.titleOptions.map((title,i)=><button key={`${title}-${i}`} type="button" className={project.selectedTitle===title?'active':''} onClick={()=>patchLocal({selectedTitle:title})} disabled={project.medicalReview.locked}>{title}</button>)}</div>}</section>
-        <div className="blog26-editor-toolbar"><b>본문 블록</b></div>
+        <div className="blog26-panel-title"><div><small>STEP 2</small><h3>초안·편집</h3></div><label className={`blog26-status-select ${statusTone(project.status)}`} title="콘텐츠 상태"><span className="sr-only">콘텐츠 상태</span><select value={project.status} onChange={e=>patchLocal({status:e.target.value as BlogProject['status']})}>{Object.entries(STATUS_LABEL).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>
+        <section className="blog26-title-section"><label>최종 제목<input value={project.selectedTitle} onChange={e=>patchLocal({selectedTitle:e.target.value})} placeholder="제목을 입력하거나 초안을 생성하세요." disabled={project.medicalReview.locked}/></label>{project.titleOptions.some(t=>t!==project.selectedTitle)&&<div className="blog26-title-options"><small>제목 후보</small>{project.titleOptions.map((title,i)=><button key={`${title}-${i}`} type="button" className={project.selectedTitle===title?'active':''} onClick={()=>patchLocal({selectedTitle:title})} disabled={project.medicalReview.locked}>{project.selectedTitle===title&&<Check size={12}/>}{title}</button>)}</div>}</section>
+        <label className="blog26-url-row"><span>발행 URL</span><input value={project.publishedUrl||''} onChange={e=>patchLocal({publishedUrl:e.target.value})} placeholder="발행 후 URL 입력 (선택)"/></label>
+        <details className="blog26-photo-drawer" open={advertiserAssets.length>0&&project.blocks.some(b=>b.type==='image')}>
+          <summary><ImageIcon size={15}/><b>사진 라이브러리</b><span className="blog26-count">{advertiserAssets.length}</span><small>초안 생성 시 AI가 자동 배치</small><button type="button" className="btn secondary mini" onClick={e=>{e.preventDefault();setAssetOpen(true);}}><Plus size={13}/> 사진 등록</button></summary>
+          <PhotoPanel assets={advertiserAssets} project={project} onAttach={attachAsset} onRegister={()=>setAssetOpen(true)} onDelete={async id=>{await blogApi.deleteAsset(id);setAssets(rows=>rows.filter(r=>r.assetId!==id));}} onUpdate={async(id,patch)=>{const updated=await blogApi.updateAsset(id,patch);setAssets(rows=>rows.map(r=>r.assetId===id?{...r,...updated}:r));}}/>
+        </details>
+        <div className="blog26-editor-toolbar"><b>본문 블록</b><span className="blog26-muted">{project.blocks.length}개</span></div>
         <div className="blog26-blocks">{project.blocks.length===0&&<div className="blog26-editor-empty"><FileText size={28}/><b>아직 본문이 없습니다.</b><span>왼쪽에서 키워드를 입력하고 초안을 만들거나 블록을 직접 추가하세요.</span></div>}{project.blocks.map(block=><article key={block.blockId} id={`blog-block-${block.blockId}`} className={`blog26-block type-${block.type}`}>
           <header><span>{BLOCK_LABEL[block.type]}</span>{!project.medicalReview.locked&&<button className="icon-btn danger" onClick={()=>removeBlock(block.blockId)}><Trash2 size={14}/></button>}</header>
           {block.type==='divider'?<hr/>:block.type==='html'?<HtmlBlockEditor block={block} locked={project.medicalReview.locked} onChange={change=>updateBlock(block.blockId,change)}/>:<>{block.type==='image'&&<div className="blog26-image-block">{block.assetId?(()=>{const a=assets.find(x=>x.assetId===block.assetId);return <><ImageIcon size={24}/><b>{a?.name||block.assetId}</b><span>{a?.url||'서버 자산'}</span></>})():<><ImageIcon size={24}/><span>사진을 연결하세요.</span></>}<button className="btn secondary" onClick={()=>{setActiveSide('photos');setAssetOpen(true)}} disabled={project.medicalReview.locked}>사진 선택</button></div>}<input value={block.title||''} onChange={e=>updateBlock(block.blockId,{title:e.target.value})} placeholder="블록 제목" disabled={project.medicalReview.locked}/>{block.type!=='image'&&<textarea rows={block.type==='paragraph'?7:4} value={block.text||''} onChange={e=>updateBlock(block.blockId,{text:e.target.value})} placeholder="내용을 입력하세요." disabled={project.medicalReview.locked}/>}</>}
         </article>)}</div>
         <div className="blog26-editor-actions"><button className="btn secondary" onClick={()=>void copyRich(buildBlogHtml(project))}><ClipboardCopy size={15}/> 전체 복사</button><button className="btn primary" onClick={()=>void save()}><Save size={15}/> 저장</button></div>
       </main>
-
-      <aside className="blog26-side card">
-        <PhotoPanel assets={advertiserAssets} project={project} onAttach={attachAsset} onRegister={()=>setAssetOpen(true)} onDelete={async id=>{await blogApi.deleteAsset(id);setAssets(rows=>rows.filter(r=>r.assetId!==id));}} onUpdate={async(id,patch)=>{const updated=await blogApi.updateAsset(id,patch);setAssets(rows=>rows.map(r=>r.assetId===id?{...r,...updated}:r));}}/>
-      </aside>
 
     </div>
     {styleOpen&&style&&<StyleModal profile={style} onClose={()=>setStyleOpen(false)} onSave={async next=>{const saved=await blogApi.saveStyle(project.advertiserId,next);setStyle(saved);setStyleOpen(false);setNotice('광고주 문체 프로필을 서버에 저장했습니다.');}}/>}
@@ -565,9 +565,7 @@ function PhotoPanel({assets,project,onAttach,onRegister,onDelete,onUpdate}:{asse
     await onUpdate(assetId,{name:editName,tags:editTags.split(',').map(t=>t.trim()).filter(Boolean),caption:editCaption});
     setEditing(null);
   };
-  return <section className="blog26-side-section">
-    <div className="blog26-side-head"><div><b>사진 라이브러리</b><span style={{color:'#16a34a',fontSize:11}}>✓ 초안 생성 시 AI가 자동 배치</span></div><button className="btn secondary mini" onClick={onRegister}><Plus size={13}/> 사진 등록</button></div>
-    {assets.length > 0 && <div style={{fontSize:11,color:'#64748b',background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:6,padding:'6px 10px',marginBottom:8}}>등록된 사진 {assets.length}장이 초안 생성 시 글 내용에 맞게 자동 삽입됩니다.</div>}
+  return <section className="blog26-photo-panel">
     <div className="blog26-photo-list">
       {assets.map(a=><article key={a.assetId}>
         <div className="blog26-photo-thumb">
@@ -600,7 +598,7 @@ function PhotoPanel({assets,project,onAttach,onRegister,onDelete,onUpdate}:{asse
           <button className="blog26-photo-del-btn" title="삭제" onClick={()=>onDelete(a.assetId)}>×</button>
         </div>}
       </article>)}
-      {!assets.length&&<div className="blog26-list-empty small"><ImageIcon size={24}/><b>등록된 사진이 없습니다.</b><span>사진을 등록하면 초안 생성 시 자동으로 배치됩니다.</span></div>}
+      {!assets.length&&<button type="button" className="blog26-photo-empty" onClick={onRegister}><ImageIcon size={20}/><span><b>등록된 사진이 없습니다.</b> 사진을 등록하면 초안 생성 시 자동으로 배치됩니다.</span></button>}
     </div>
   </section>;
 }
