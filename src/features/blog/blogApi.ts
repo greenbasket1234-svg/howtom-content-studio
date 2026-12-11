@@ -21,7 +21,7 @@ export const blogApi = {
       throw error;
     }
   },
-  aiStatus: () => apiFetch<{ configured: boolean; provider: string | null }>('/api/blog/ai-status'),
+  aiStatus: () => apiFetch<{ configured: boolean; provider: string | null; verifiedAt?: string | null }>('/api/blog/ai-status'),
   testAutopostProConnection: () => apiFetch<{ connected: boolean; reason: string; status?: number | null }>('/api/blog/autopost-pro/test-connection'),
 
   // 좌석: GET은 조회만(없으면 404, 새로 안 만듦), POST가 실제 생성입니다.

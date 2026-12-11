@@ -153,7 +153,7 @@ export function BlogProductionPage(){
   const [assetOpen,setAssetOpen]=useState(false);
   const [integrationOpen,setIntegrationOpen]=useState(false);
   const [apiSendOpen,setApiSendOpen]=useState(false);
-  const [aiStatus,setAiStatus]=useState<{configured:boolean;provider:string|null}|null>(null);
+  const [aiStatus,setAiStatus]=useState<{configured:boolean;provider:string|null;verifiedAt?:string|null}|null>(null);
   const [generating,setGenerating]=useState(false);
   const [pendingIdempotencyKey,setPendingIdempotencyKey]=useState<string|null>(null);
   // 재시도 상태를 하나로 뭉뚱그리지 않고 이유를 구분합니다:
@@ -279,6 +279,9 @@ export function BlogProductionPage(){
         :result.generator==='rule-based-backend'?'백엔드 규칙 기반 초안을 생성했습니다. BLOG_AI_PROVIDER를 설정하면 외부 AI가 대신 작성합니다.'
         :'외부 AI가 초안을 생성했습니다.';
       setNotice(message);
+      // 실제 생성이 성공했으면 연결도 확인된 것이므로 상단 배너를 "연결 정상"으로 갱신합니다.
+      if(result.generator==='autopost-pro')setAiStatus(s=>s?{...s,verifiedAt:new Date().toISOString()}:s);
+      void blogApi.aiStatus().then(setAiStatus).catch(()=>{});
       if(project.advertiserId)blogApi.getAutopostProSeat(project.advertiserId).then(setAutopostSeat).catch(()=>{});
     }
     catch(e){
@@ -463,7 +466,7 @@ export function BlogProductionPage(){
 
 /** 오토포스트 Pro가 실제로 연결되어 있는지 한눈에 보여줍니다. "설정되어 있음"과
  * "실제로 작동함"은 다른 문제라서, 버튼을 눌러야 하는 실시간 연동 테스트를 따로 둡니다. */
-function AutopostProStatusBanner({aiStatus}:{aiStatus:{configured:boolean;provider:string|null}|null}){
+function AutopostProStatusBanner({aiStatus}:{aiStatus:{configured:boolean;provider:string|null;verifiedAt?:string|null}|null}){
   const [testing,setTesting]=useState(false);
   const [testResult,setTestResult]=useState<{connected:boolean;reason:string}|null>(null);
   const runTest=async()=>{
@@ -476,12 +479,14 @@ function AutopostProStatusBanner({aiStatus}:{aiStatus:{configured:boolean;provid
   const configured=aiStatus.provider==='autopost-pro';
   // "키가 설정되어 있다"와 "실제로 연결이 된다"는 다른 이야기입니다 - 실시간 테스트를
   // 통과하기 전까지는 "연결됨"이라고 단정하지 않고 "설정됨"으로만 표시합니다.
-  const verified=testResult?.connected===true;
+  // 실시간 테스트를 직접 누르지 않아도, 서버가 최근 오토포스트 Pro 호출(초안 생성 등)에
+  // 성공한 기록이 있으면 연결 정상으로 봅니다. 방금 누른 테스트 결과가 있으면 그게 우선입니다.
+  const verified=testResult?testResult.connected===true:Boolean(aiStatus.verifiedAt);
   const failed=testResult?.connected===false;
   const tone=!configured?'off':verified?'on':failed?'fail':'unverified';
   const title=!configured?'⚠️ 오토포스트 Pro 미연결':verified?'✅ 오토포스트 Pro 연결 정상':failed?'❌ 오토포스트 Pro 연결 실패':'🔑 오토포스트 Pro API 키 설정됨(연결 미확인)';
   const desc=!configured?'AUTOPOST_PRO_API_KEY가 설정되어 있지 않습니다. Railway 환경변수에 추가한 뒤 재배포하세요.'
-    :verified?'실시간 연동 테스트를 통과했습니다.'
+    :verified?(testResult?'실시간 연동 테스트를 통과했습니다.':`최근 오토포스트 Pro 호출에 성공했습니다(${new Date(aiStatus.verifiedAt!).toLocaleString('ko-KR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}).`)
     :failed?testResult!.reason
     :'API 키는 설정되어 있지만 아직 실제로 연결해보진 않았습니다. "실시간 연동 테스트"를 눌러 확인하세요.';
   return <div className={`blog26-autopost-status ${tone}`}>

@@ -758,6 +758,11 @@ const AUTOPOST_PRO_RETRY_DELAYS_MS = [1000, 3000];
 // 분기로 이미 자연스럽게 제외됩니다 - 재시도해도 결과가 달라지지 않거나 사용자
 // 확인이 먼저 필요한 상태이기 때문입니다.
 
+// 오토포스트 Pro와 실제로 통신에 성공한 마지막 시각입니다(초안 생성·연동 테스트 등 어떤 호출이든).
+// 화면의 "연결 미확인" 배너가 실제 생성이 잘 된 뒤에도 그대로 남지 않도록 ai-status에 같이 내려줍니다.
+// 메모리 값이라 재배포하면 비워지고, 다음 호출이 성공하면 다시 채워집니다.
+let autopostProLastOkAt = null;
+let autopostProLastAuthFailAt = null;
 async function autopostProRequest(method, path, body, extraHeaders, attempt = 0) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), AUTOPOST_PRO_TIMEOUT_MS);
@@ -790,8 +795,10 @@ async function autopostProRequest(method, path, body, extraHeaders, attempt = 0)
     }
     const err = new Error(data?.error?.message || `오토포스트 Pro API HTTP ${res.status}`);
     err.code = data?.error?.code; err.status = res.status;
+    if (res.status === 401 || res.status === 403) autopostProLastAuthFailAt = new Date().toISOString();
     throw err;
   }
+  autopostProLastOkAt = new Date().toISOString();
   return data;
 }
 
@@ -2663,7 +2670,8 @@ const server = http.createServer(async (req, res) => {
           });
         }
         if (req.method === 'GET' && pathname === '/api/blog/ai-status') {
-          return sendJson(res, 200, { configured: blogGenerationConfigured(), provider: autopostProConfigured() ? 'autopost-pro' : (blogGenerationConfigured() ? 'partner' : null) });
+          const verified = Boolean(autopostProLastOkAt) && (!autopostProLastAuthFailAt || autopostProLastOkAt > autopostProLastAuthFailAt);
+          return sendJson(res, 200, { configured: blogGenerationConfigured(), provider: autopostProConfigured() ? 'autopost-pro' : (blogGenerationConfigured() ? 'partner' : null), verifiedAt: verified ? autopostProLastOkAt : null });
         }
 
         // 환경변수가 "설정되어 있는지"와 "실제로 유효해서 API가 응답하는지"는 다른 문제라,
