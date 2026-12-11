@@ -20,6 +20,30 @@ type AutopostIndustry = { code: string; label: string; org_label?: string };
 // 오토포스트와 무관한 일반 업종 (항상 표시)
 const GENERAL_INDUSTRIES = ['일반 서비스업', '부동산', '법률'];
 // 오토포스트 업종 fallback (API 미연결 시)
+const AUTOPOST_CODES=['medical','tax','academy','vet','restaurant','shop','moving','rental'];
+const AUTOPOST_INDUSTRY_KEYWORDS:[string,string[]][]=[
+  ['vet',['동물병원','수의','동물의료','펫병원']],
+  ['tax',['세무','회계','택스']],
+  ['academy',['학원','교습','교육','과외','어학']],
+  ['moving',['이삿짐','이사','포장이사','용달']],
+  ['rental',['렌터카','렌트카','렌트','자동차대여','리스','카셰어']],
+  ['shop',['쇼핑','온라인몰','이커머스','커머스','스토어','쇼핑몰']],
+  ['restaurant',['식당','요식','음식','카페','베이커리','식품','외식','맛집']],
+  ['medical',['병원','의료','의원','치과','한의','클리닉','피부과','성형','안과','정형외과','내과']],
+];
+const normalizeIndustryText=(v:string)=>String(v||'').toLowerCase().replace(/[\s·•ㆍ・/,()[\]\-_.]+/g,'');
+function industryTextToAutopostCode(text:string|null|undefined,apiIndustries:{code:string;label:string}[]=[]):string{
+  const raw=String(text||'').trim();if(!raw)return '';
+  const lower=raw.toLowerCase();
+  if(AUTOPOST_CODES.includes(lower)||apiIndustries.some(i=>i.code===lower))return lower;
+  const n=normalizeIndustryText(raw);
+  const api=apiIndustries.find(i=>normalizeIndustryText(i.label)===n);if(api)return api.code;
+  for(const [code,words] of AUTOPOST_INDUSTRY_KEYWORDS){if(words.some(w=>n.includes(normalizeIndustryText(w))))return code;}
+  return '';
+}
+function resolveAutopostCode(adv:{industry?:string;autopost_pro_industry?:string|null},apiIndustries:{code:string;label:string}[]):string{
+  return industryTextToAutopostCode(adv.autopost_pro_industry,apiIndustries)||industryTextToAutopostCode(adv.industry,apiIndustries)||String(adv.autopost_pro_industry||'').trim();
+}
 const AUTOPOST_INDUSTRIES_FALLBACK = ['병원·의료기관','치과','한의원','동물병원','세무사·세무법인','학원·교육','이삿짐센터·이사업체','식당(식품)','렌터카·자동차대여','온라인 쇼핑몰'];
 const STATUS_LABEL:Record<string,string>={draft:'초안',writing:'작성 중',review:'검토 요청',revision:'수정 필요',approved:'승인 완료','publish-ready':'발행 대기',published:'발행 완료',archived:'보관'};
 const REVIEW_LABEL:Record<string,string>={'not-reviewed':'검토 전','check-needed':'확인 필요',preparing:'심의 준비',submitted:'심의 중','revision-requested':'수정 요청',approved:'심의 완료','not-required':'심의 불필요 확인'};
@@ -271,7 +295,7 @@ export function BlogProductionPage(){
     setComplianceChecking(true);
     try{
       const industryCode=advertiserAutopostCode;
-      if(!industryCode){setNotice("이 업종은 오토포스트 Pro 규정검수를 지원하지 않습니다(병원·치과·한의원·동물병원·세무·학원만 가능).");return;}
+      if(!industryCode){setNotice("이 광고주의 업종이 오토포스트 Pro 지원 업종에 해당하지 않습니다(병원·동물병원·세무·학원·식당·쇼핑몰·이사·렌터카). Universe 광고주 정보의 업종을 확인하세요.");return;}
       const plainText=stripHtml(project.blocks.map(b=>b.type==='html'?(b.text||''):`${b.title||''}\n${b.text||''}`).join('\n\n'));
       // 결과 저장은 이제 서버가 직접 처리합니다(본문 버전 해시로 검수 도중 본문이 바뀌지
       // 않았는지 확인한 뒤에만 반영) - 클라이언트가 PATCH로 결과를 직접 써넣을 수 없도록
@@ -305,28 +329,13 @@ export function BlogProductionPage(){
   // 정보(advertiser.industry/autopost_pro_industry)와 어긋날 수 있습니다. 화면에서
   // "가능"으로 보이는데 서버는 거부하는 상황을 막기 위해, 판정 기준을 광고주 레코드로 통일합니다.
   // 오토포스트 지원 업종 매핑: API 응답 기준으로 동적 생성 + 한글 별칭 추가
-  const AUTOPOST_SUPPORTED_INDUSTRIES:Record<string,string>={
-    '병원·의료기관':'medical','치과':'medical','한의원':'medical',
-    '동물병원':'vet','동물병원·수의료기관':'vet',
-    '세무사·세무법인':'tax',
-    '학원·교육':'academy','학원·교습소':'academy',
-    '이삿짐센터·이사업체':'moving',
-    '식당(식품)':'restaurant','식당·요식업':'restaurant',
-    '렌터카·자동차대여':'rental','자동차·렌트·리스':'rental',
-    '온라인 쇼핑몰':'shop','식품·쇼핑몰':'shop',
-    // API에서 동적으로 받은 업종도 추가합니다.
-    ...Object.fromEntries(autopostIndustries.map(i=>[i.label, i.code])),
-  };
   const currentAdvertiser=advertisers.find(a=>a.id===project.advertiserId);
-  const advertiserAutopostCode=currentAdvertiser?.autopost_pro_industry||(currentAdvertiser?.industry?AUTOPOST_SUPPORTED_INDUSTRIES[currentAdvertiser.industry]:undefined)||'';
-  // "오토포스트 Pro 업종 코드"는 override 전용 필드라, 업종을 나중에 바꿔도 예전 값이
-  // 그대로 남아있을 수 있습니다(정확히 이번에 겪으신 문제). medical/tax/academy/vet 4개
-  // 코드가 아닌 값이 남아있으면 화면에서 바로 보이게 경고합니다.
-  // 오토포스트 Pro 지원 업종 7개: 의료·세무·학원·수의·음식·쇼핑·이사
-  // 지원 코드 목록: API에서 받은 코드 + 하드코딩 fallback
-  const AUTOPOST_SUPPORTED=autopostIndustries.length>0?autopostIndustries.map(i=>i.code):['medical','tax','academy','vet','restaurant','shop','moving','rental'];
-  const overrideLooksStale=Boolean(currentAdvertiser?.autopost_pro_industry)&&!AUTOPOST_SUPPORTED.includes(currentAdvertiser!.autopost_pro_industry!);
-  const autopostIndustrySupported=aiStatus?.provider!=='autopost-pro'||Boolean(advertiserAutopostCode);
+  // 서버 mapIndustryToAutopostCode와 같은 규칙(공백·구분자 무시 + 키워드 판정)입니다.
+  // 예전엔 "병원 · 의료기관"처럼 표기가 조금만 달라도 지원 업종인데 버튼이 막혔습니다.
+  const AUTOPOST_SUPPORTED=autopostIndustries.length>0?Array.from(new Set([...autopostIndustries.map(i=>i.code),...AUTOPOST_CODES])):AUTOPOST_CODES;
+  const advertiserAutopostCode=currentAdvertiser?resolveAutopostCode(currentAdvertiser,autopostIndustries):'';
+  const overrideLooksStale=Boolean(currentAdvertiser?.autopost_pro_industry)&&!industryTextToAutopostCode(currentAdvertiser!.autopost_pro_industry!,autopostIndustries);
+  const autopostIndustrySupported=aiStatus?.provider!=='autopost-pro'||AUTOPOST_SUPPORTED.includes(advertiserAutopostCode);
   const autopostMissingBizNo=aiStatus?.provider==='autopost-pro'&&!currentAdvertiser?.business_reg_no;
   return <div className="blog26-page">
     <PageHeader title="블로그 제작" description="광고주 정보·문체·자산·SEO·업종별 규정 검수를 한 워크스페이스에서 관리합니다." action={<div className="blog26-head-actions"><button className="btn secondary" onClick={()=>setParams({})}><ChevronLeft size={15}/> 목록</button><button className="btn secondary" onClick={()=>exportFile('txt')}><FileDown size={15}/> TXT</button><button className="btn secondary" onClick={()=>exportFile('html')}><FileDown size={15}/> HTML</button><button className="btn secondary" onClick={()=>setIntegrationOpen(true)}><Link2 size={15}/> 외부 연동</button>{integration&&<button className="btn secondary" onClick={()=>void sendExternal()}><ExternalLink size={15}/> 외부 업체로 보내기</button>}<button className="btn primary" onClick={()=>void save()}><Save size={15}/> 서버 저장</button></div>}/>
@@ -405,7 +414,7 @@ export function BlogProductionPage(){
           <label><input type="checkbox" checked={project.options.seo} onChange={e=>patchLocal({options:{...project.options,seo:e.target.checked}})}/> SEO 사전점검</label>
           {medical&&<label className="medical"><input type="checkbox" checked={project.options.medical} onChange={e=>patchLocal({options:{...project.options,medical:e.target.checked}})}/> 의료광고 사전점검</label>}
         </div>
-        {!autopostIndustrySupported&&<div className="blog26-usage-warn" style={{marginBottom:8}}>현재 오토포스트 Pro 블로그 생성이 지원되지 않는 업종입니다. (지원: {autopostIndustries.length>0?autopostIndustries.map(i=>i.label).join('·'):'병원·세무·학원·동물병원·이사·식당·쇼핑몰·렌터카'})</div>}
+        {!autopostIndustrySupported&&<div className="blog26-usage-warn" style={{marginBottom:8}}>{!currentAdvertiser?'광고주 정보를 불러오지 못해 업종을 확인할 수 없습니다. 새로고침 후 다시 시도하세요. ':!currentAdvertiser.industry&&!currentAdvertiser.autopost_pro_industry?'이 광고주의 업종이 비어 있습니다. HOWTOM Universe 광고주 정보에서 업종을 입력하세요. ':`이 광고주의 업종("${currentAdvertiser.industry||currentAdvertiser.autopost_pro_industry}")은 오토포스트 Pro 지원 업종에 해당하지 않습니다. `}(지원: {autopostIndustries.length>0?autopostIndustries.map(i=>i.label).join('·'):'병원·세무·학원·동물병원·이사·식당·쇼핑몰·렌터카'})</div>}
         {autopostIndustrySupported&&autopostMissingBizNo&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이 광고주는 사업자등록번호가 등록되어 있지 않습니다. HOWTOM Universe의 광고주 정보에서 먼저 입력하세요.</div>}
         {aiStatus?.provider==='autopost-pro'&&overrideLooksStale&&<div className="blog26-usage-warn" style={{marginBottom:8}}>⚠ 이 광고주의 "오토포스트 Pro 업종 코드"에 <b>"{currentAdvertiser?.autopost_pro_industry}"</b>가 들어있어 실제 업종({currentAdvertiser?.industry})과 다르게 이 값이 우선 적용됩니다. medical/tax/academy/vet/restaurant/shop/moving 중 하나가 아니라면 업종을 바꾸신 뒤 남은 예전 값일 수 있으니, HOWTOM Universe에서 이 필드를 비워두거나 올바른 코드로 수정하세요.</div>}
         {retryReason==='save_failed'&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이전 생성이 완료됐지만 저장에 실패했습니다(이미 과금됐을 수 있음). 아래 버튼은 재생성하지 않고 저장만 다시 시도합니다. 이미 방금 저장에 성공했다면(화면이 갱신 안 됐을 수 있음) <button type="button" className="btn secondary mini" onClick={()=>void reload()}>새로고침</button>으로 최신 상태를 다시 불러오거나, 이 시도를 포기하고 <button type="button" className="btn secondary mini" onClick={()=>{if(confirm('이 생성 시도를 포기하고 새로 만드시겠어요? 방금 그 초안이 이미 저장됐다면 그대로 남고, 새로 누르면 새로운 생성 1건으로 별도 처리됩니다.')){setPendingIdempotencyKey(null);setRetryReason(null);}}}>취소하고 새로 만들기</button>를 누르세요.</div>}

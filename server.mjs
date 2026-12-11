@@ -802,13 +802,49 @@ const AUTOPOST_INDUSTRY_MAP = {
   '동물병원': 'vet', '세무사·세무법인': 'tax', '학원·교육': 'academy',
   '이삿짐센터': 'moving', '이사업체': 'moving', '이사': 'moving', '포장이사': 'moving',
   '식당': 'restaurant', '음식점': 'restaurant', '식당(식품)': 'restaurant', '카페': 'restaurant', '베이커리': 'restaurant',
+  '온라인 쇼핑몰': 'shop', '쇼핑몰': 'shop', '식품·쇼핑몰': 'shop',
   '렌터카': 'rental', '자동차대여': 'rental', '렌트카': 'rental', '렌터카·자동차대여': 'rental', '자동차·렌트·리스': 'rental',
 };
 // 지원 업종 목록 (의료·수의·세무·학원·음식·쇼핑·이사)
 const SUPPORTED_INDUSTRIES = ['medical', 'tax', 'academy', 'vet', 'restaurant', 'shop', 'moving', 'rental'];
+// 업종 문자열 → 오토포스트 Pro 코드. 정확히 일치하는 표기만 받던 예전 방식은
+// "병원 · 의료기관"(공백 포함), "학원 · 교습소 (유아·초·중등)", "온라인 쇼핑몰"처럼
+// 제휴사 목록 표기나 광고주에 저장된 표기가 조금만 달라도 '지원 안 됨'으로 막혔습니다.
+// 공백·구분자를 지운 뒤 키워드로 판정합니다(동물병원은 병원보다, 쇼핑몰은 식품보다 먼저).
+const AUTOPOST_INDUSTRY_KEYWORDS = [
+  ['vet', ['동물병원', '수의', '동물의료', '펫병원']],
+  ['tax', ['세무', '회계', '택스']],
+  ['academy', ['학원', '교습', '교육', '과외', '어학']],
+  ['moving', ['이삿짐', '이사', '포장이사', '용달']],
+  ['rental', ['렌터카', '렌트카', '렌트', '자동차대여', '리스', '카셰어']],
+  ['shop', ['쇼핑', '온라인몰', '이커머스', '커머스', '스토어', '쇼핑몰']],
+  ['restaurant', ['식당', '요식', '음식', '카페', '베이커리', '식품', '외식', '맛집']],
+  ['medical', ['병원', '의료', '의원', '치과', '한의', '클리닉', '피부과', '성형', '안과', '정형외과', '내과']],
+];
+function normalizeIndustryText(v) {
+  return String(v || '').toLowerCase().replace(/[\s·•ㆍ・\/,()\[\]\-_.]+/g, '');
+}
+function industryTextToAutopostCode(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  if (SUPPORTED_INDUSTRIES.includes(raw.toLowerCase())) return raw.toLowerCase();
+  if (AUTOPOST_INDUSTRY_MAP[raw]) return AUTOPOST_INDUSTRY_MAP[raw];
+  const n = normalizeIndustryText(raw);
+  for (const [code, words] of AUTOPOST_INDUSTRY_KEYWORDS) {
+    if (words.some(w => n.includes(normalizeIndustryText(w)))) return code;
+  }
+  return '';
+}
 function mapIndustryToAutopostCode(advertiser) {
-  if (advertiser.autopost_pro_industry) return advertiser.autopost_pro_industry;
-  return AUTOPOST_INDUSTRY_MAP[advertiser.industry || ''] || advertiser.industry || '';
+  // override(오토포스트 Pro 업종 코드)는 지원 코드로 풀릴 때만 우선합니다 - 업종을 바꾼 뒤
+  // 남은 예전 값 때문에 실제 업종이 지원 업종인데도 막히는 일을 막습니다.
+  const override = String(advertiser.autopost_pro_industry || '').trim();
+  const fromOverride = industryTextToAutopostCode(override);
+  if (fromOverride) return fromOverride;
+  const fromIndustry = industryTextToAutopostCode(advertiser.industry);
+  if (fromIndustry) return fromIndustry;
+  // 제휴사가 새 업종 코드를 안내해 준 경우를 위해 override 원문은 그대로 넘깁니다.
+  return override || '';
 }
 /** 오토포스트 Pro API가 실제로 받는 길이 값은 이 4개뿐입니다(짧게 700~900 / 보통
  * 1,100~1,500 / 길게 1,800~2,400 / 자동). 그 외 값은 API가 거부하므로, 화면에서
