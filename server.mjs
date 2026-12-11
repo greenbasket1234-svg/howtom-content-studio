@@ -1462,6 +1462,16 @@ function portalTierFromPlanName(planName) {
   if (upper.includes('VIEW') || (planName || '').includes('뷰')) return 1;
   return 0;
 }
+// 구독 행 하나로 Studio 등급을 판정합니다. 상품명이 CONTENT PRO가 아니어도, 관리자가
+// Universe 계약·구독 화면에서 '콘텐츠 제작소' 메뉴(menuKeys의 content-studio)를 체크해 두었으면
+// Studio 이용을 허용합니다(tier 3).
+const STUDIO_MENU_KEY = 'content-studio';
+function studioTierFromSubscription(row) {
+  const planTier = portalTierFromPlanName(row?.plan_name || '');
+  const keys = row?.entitlements?.menuKeys;
+  if (Array.isArray(keys) && keys.includes(STUDIO_MENU_KEY)) return Math.max(planTier, 3);
+  return planTier;
+}
 /**
  * 요청 토큰이 광고주 계정(app_users.is_advertiser_account=true)인지 확인합니다.
  * HOWTOM Universe와 완전히 같은 DB(app_users/app_memberships)를 공유하므로, 계정을
@@ -1536,10 +1546,10 @@ async function resolveAuthContext(req) {
       let tier = 0;
       for (const advId of allAdvIds) {
         const subRow = await pgPool.query(
-          'SELECT plan_name FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1',
+          'SELECT plan_name, entitlements FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1',
           [advId]
         );
-        const t = portalTierFromPlanName(subRow.rows[0]?.plan_name || '');
+        const t = studioTierFromSubscription(subRow.rows[0]);
         if (t > tier) tier = t;
       }
       return { type: 'advertiser', email: payload.email, name: payload.name, advertiserIds: allAdvIds, permissionKeys: [], tier };
@@ -1709,10 +1719,10 @@ const server = http.createServer(async (req, res) => {
             let staffTier = 0;
             for (const advId of advIds) {
               const subRow = await pgPool.query(
-                `SELECT plan_name FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1`,
+                `SELECT plan_name, entitlements FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1`,
                 [advId]
               );
-              const t = portalTierFromPlanName(subRow.rows[0]?.plan_name || '');
+              const t = studioTierFromSubscription(subRow.rows[0]);
               if (t > staffTier) staffTier = t;
             }
             // advertiser_ids가 없는 팀원(전체 광고주 담당)은 tier=3으로 허용합니다.
@@ -1744,10 +1754,10 @@ const server = http.createServer(async (req, res) => {
       if (allAdvertiserIds.length > 0 && pgPool) {
         for (const advId of allAdvertiserIds) {
           const subRow = await pgPool.query(
-            `SELECT plan_name FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1`,
+            `SELECT plan_name, entitlements FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1`,
             [advId]
           );
-          const t = portalTierFromPlanName(subRow.rows[0]?.plan_name || '');
+          const t = studioTierFromSubscription(subRow.rows[0]);
           console.log(`[Studio 로그인] 광고주 계정 ${email} | advertiserId=${advId} | plan_name=${subRow.rows[0]?.plan_name} | tier=${t}`);
           if (t > tier) { tier = t; bestAdvertiserId = advId; }
         }
@@ -1791,7 +1801,8 @@ const server = http.createServer(async (req, res) => {
           ? `AND EXISTS (
                SELECT 1 FROM advertiser_subscriptions s
                WHERE s.advertiser_id = a.id
-                 AND UPPER(s.plan_name) LIKE '%CONTENT%'
+                 AND (UPPER(s.plan_name) LIKE '%CONTENT%'
+                      OR (s.entitlements::jsonb -> 'menuKeys') @> '["content-studio"]'::jsonb)
              )`
           : '';
 
