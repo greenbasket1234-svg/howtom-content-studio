@@ -99,17 +99,36 @@ function buildBlogHtml(project:BlogProject):string{
  * 서식이 그대로 살아있도록, HTML과 순수 텍스트 두 형식을 함께 클립보드에 담습니다.
  * ClipboardItem을 지원 안 하는 브라우저(일부 모바일)에서는 텍스트만으로 대체합니다. */
 async function copyRich(htmlString:string):Promise<void>{
+  // innerText는 화면에 붙어 있는 요소에서만 줄바꿈을 제대로 계산하므로 잠깐 문서에 붙였다 뗍니다.
   const container=document.createElement('div');
   container.innerHTML=htmlString;
-  const text=container.innerText;
+  container.style.cssText='position:fixed;left:-99999px;top:0;white-space:pre-wrap';
+  document.body.appendChild(container);
+  const text=(container.innerText||container.textContent||'').replace(/\n{3,}/g,'\n\n').trim();
   try{
-    const item=new ClipboardItem({
-      'text/html': new Blob([htmlString],{type:'text/html'}),
-      'text/plain': new Blob([text],{type:'text/plain'}),
-    });
-    await navigator.clipboard.write([item]);
-  }catch{
-    await navigator.clipboard.writeText(text);
+    if(window.isSecureContext&&navigator.clipboard&&typeof ClipboardItem!=='undefined'){
+      try{
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([htmlString],{type:'text/html'}),
+          'text/plain': new Blob([text],{type:'text/plain'}),
+        })]);
+        return;
+      }catch{/* 아래 대체 방식으로 진행 */}
+    }
+    // 대체 1: 화면 밖 요소를 선택해 execCommand('copy') - 서식(HTML)도 함께 복사됩니다.
+    const sel=window.getSelection();
+    if(sel){
+      const range=document.createRange();range.selectNodeContents(container);
+      sel.removeAllRanges();sel.addRange(range);
+      const ok=document.execCommand('copy');
+      sel.removeAllRanges();
+      if(ok)return;
+    }
+    // 대체 2: 순수 텍스트만이라도 복사합니다.
+    if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return;}
+    throw new Error('이 브라우저에서는 클립보드 복사를 사용할 수 없습니다.');
+  }finally{
+    container.remove();
   }
 }
 /** TXT 내보내기용 - HTML 태그를 전부 제거하고 텍스트만 남깁니다. */
@@ -153,6 +172,10 @@ export function BlogProductionPage(){
   const [styleOpen,setStyleOpen]=useState(false);
   const [assetOpen,setAssetOpen]=useState(false);
   const [refDocsOpen,setRefDocsOpen]=useState(false);
+  const [toast,setToast]=useState<{message:string;tone:'ok'|'error'}|null>(null);
+  const [saving,setSaving]=useState(false);
+  useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(null),toast.tone==='ok'?2200:4500);return()=>clearTimeout(t);},[toast]);
+  const showToast=(message:string,tone:'ok'|'error'='ok')=>setToast({message,tone});
   const [integrationOpen,setIntegrationOpen]=useState(false);
   const [apiSendOpen,setApiSendOpen]=useState(false);
   const [aiStatus,setAiStatus]=useState<{configured:boolean;provider:string|null;verifiedAt?:string|null}|null>(null);
@@ -239,7 +262,7 @@ export function BlogProductionPage(){
   const patch=async(changes:Partial<BlogProject>&{unlockForRevision?:boolean}):Promise<boolean>=>{
     if(!project)return false;
     try{const next=await blogApi.patchProject(project.projectId,changes);setProject(next);setProjects(rows=>rows.map(x=>x.projectId===next.projectId?next:x));return true;}
-    catch(e){setNotice(e instanceof Error?e.message:'저장하지 못했습니다.');return false;}
+    catch(e){const msg=e instanceof Error?e.message:'저장하지 못했습니다.';setNotice(msg);showToast(`저장하지 못했어요: ${msg}`,'error');return false;}
   };
   const patchLocal=(changes:Partial<BlogProject>)=>{
     if(!project)return;
@@ -250,7 +273,8 @@ export function BlogProductionPage(){
     if(invalidateCompliance)setAutopostCompliance(null);
     setProject({...project,...changes,...(invalidateCompliance?{autopostCompliance:null}:{})});
   };
-  const save=async()=>{if(!project)return;const body=project.medicalReview.locked?{status:project.status,publishStatus:project.publishStatus,medicalReview:project.medicalReview,seoScore:project.seoScore,complianceStatus:project.complianceStatus,complianceIssues:project.complianceIssues}:project;const ok=await patch(body);if(ok)setNotice('서버에 저장했습니다.');};
+  const save=async()=>{if(!project)return;const body=project.medicalReview.locked?{status:project.status,publishStatus:project.publishStatus,medicalReview:project.medicalReview,seoScore:project.seoScore,complianceStatus:project.complianceStatus,complianceIssues:project.complianceIssues}:project;if(saving)return;setSaving(true);try{const ok=await patch(body);if(ok){setNotice('서버에 저장했습니다.');showToast('저장했어요.');}}finally{setSaving(false);}};
+  const copyAll=async()=>{if(!project)return;if(!project.blocks.length&&!project.selectedTitle){showToast('복사할 내용이 없어요.','error');return;}try{await copyRich(buildBlogHtml(project));showToast('복사했어요. 네이버 블로그에 붙여넣으세요.');}catch(e){showToast(e instanceof Error?e.message:'복사하지 못했어요.','error');}};
   const generate=async(confirmOverage=false)=>{
     if(!project?.primaryKeyword){setNotice('메인 키워드를 먼저 입력하세요.');return;}
     // Idempotency-Key는 "이 생성 시도" 전체에서 하나만 씁니다. 재시도(과금 초과 동의 후
@@ -343,7 +367,7 @@ export function BlogProductionPage(){
   const autopostIndustrySupported=aiStatus?.provider!=='autopost-pro'||AUTOPOST_SUPPORTED.includes(advertiserAutopostCode);
   const autopostMissingBizNo=aiStatus?.provider==='autopost-pro'&&!currentAdvertiser?.business_reg_no;
   return <div className="blog26-page">
-    <PageHeader title="블로그 제작" description="광고주 정보·문체·자산·SEO·업종별 규정 검수를 한 워크스페이스에서 관리합니다." action={<div className="blog26-head-actions"><button className="btn secondary" onClick={()=>setParams({})}><ChevronLeft size={15}/> 목록</button><div className="blog26-btn-group" role="group" aria-label="내보내기"><button className="btn secondary" onClick={()=>exportFile('txt')} title="TXT로 내보내기"><FileDown size={15}/> TXT</button><button className="btn secondary" onClick={()=>exportFile('html')} title="HTML로 내보내기">HTML</button></div><button className="btn secondary" onClick={()=>setIntegrationOpen(true)}><Link2 size={15}/> 외부 연동</button>{integration&&<button className="btn secondary" onClick={()=>void sendExternal()}><ExternalLink size={15}/> 외부 업체로 보내기</button>}<button className="btn primary" onClick={()=>void save()}><Save size={15}/> 서버 저장</button></div>}/>
+    <PageHeader title="블로그 제작" description="광고주 정보·문체·자산·SEO·업종별 규정 검수를 한 워크스페이스에서 관리합니다." action={<div className="blog26-head-actions"><button className="btn secondary" onClick={()=>setParams({})}><ChevronLeft size={15}/> 목록</button><div className="blog26-btn-group" role="group" aria-label="내보내기"><button className="btn secondary" onClick={()=>exportFile('txt')} title="TXT로 내보내기"><FileDown size={15}/> TXT</button><button className="btn secondary" onClick={()=>exportFile('html')} title="HTML로 내보내기">HTML</button></div><button className="btn secondary" onClick={()=>setIntegrationOpen(true)}><Link2 size={15}/> 외부 연동</button>{integration&&<button className="btn secondary" onClick={()=>void sendExternal()}><ExternalLink size={15}/> 외부 업체로 보내기</button>}<button className="btn primary" onClick={()=>void save()} disabled={saving}><Save size={15}/> {saving?'저장 중...':'서버 저장'}</button></div>}/>
     <AutopostProStatusBanner aiStatus={aiStatus}/>
     {notice&&<div className="blog26-notice">{notice}<button onClick={()=>setNotice('')}>×</button></div>}
     {photoWarnings.length>0&&<div style={{background:'#fffbeb',border:'1px solid #fcd34d',borderRadius:8,padding:'10px 14px',margin:'8px 0',fontSize:12}}>
@@ -456,11 +480,12 @@ export function BlogProductionPage(){
           <header><span>{BLOCK_LABEL[block.type]}</span>{!project.medicalReview.locked&&<button className="icon-btn danger" onClick={()=>removeBlock(block.blockId)}><Trash2 size={14}/></button>}</header>
           {block.type==='divider'?<hr/>:block.type==='html'?<HtmlBlockEditor block={block} locked={project.medicalReview.locked} onChange={change=>updateBlock(block.blockId,change)}/>:<>{block.type==='image'&&<div className="blog26-image-block">{block.assetId?(()=>{const a=assets.find(x=>x.assetId===block.assetId);return <><ImageIcon size={24}/><b>{a?.name||block.assetId}</b><span>{a?.url||'서버 자산'}</span></>})():<><ImageIcon size={24}/><span>사진을 연결하세요.</span></>}<button className="btn secondary" onClick={()=>{setActiveSide('photos');setAssetOpen(true)}} disabled={project.medicalReview.locked}>사진 선택</button></div>}<input value={block.title||''} onChange={e=>updateBlock(block.blockId,{title:e.target.value})} placeholder="블록 제목" disabled={project.medicalReview.locked}/>{block.type!=='image'&&<textarea rows={block.type==='paragraph'?7:4} value={block.text||''} onChange={e=>updateBlock(block.blockId,{text:e.target.value})} placeholder="내용을 입력하세요." disabled={project.medicalReview.locked}/>}</>}
         </article>)}</div>
-        <div className="blog26-editor-actions"><button className="btn secondary" onClick={()=>void copyRich(buildBlogHtml(project))}><ClipboardCopy size={15}/> 전체 복사</button><button className="btn primary" onClick={()=>void save()}><Save size={15}/> 저장</button></div>
+        <div className="blog26-editor-actions"><button className="btn secondary" onClick={()=>void copyAll()}><ClipboardCopy size={15}/> 전체 복사</button><button className="btn primary" onClick={()=>void save()} disabled={saving}><Save size={15}/> {saving?'저장 중...':'저장'}</button></div>
       </main>
 
     </div>
     {styleOpen&&style&&<StyleModal profile={style} onClose={()=>setStyleOpen(false)} onSave={async next=>{const saved=await blogApi.saveStyle(project.advertiserId,next);setStyle(saved);setStyleOpen(false);setNotice('광고주 문체 프로필을 서버에 저장했습니다.');}}/>}
+    {toast&&<div className={`blog26-toast ${toast.tone}`} role="status" aria-live="polite">{toast.tone==='ok'?<Check size={16}/>:<AlertTriangle size={16}/>}<span>{toast.message}</span></div>}
     {refDocsOpen&&<ReferenceDocModal advertiserId={project.advertiserId} currentText={project.referenceText||''} onClose={()=>setRefDocsOpen(false)} onInsert={text=>{patchLocal({referenceText:text.slice(0,1000)});setRefDocsOpen(false);}}/>}
     {assetOpen&&<AssetModal advertiserId={project.advertiserId} assets={advertiserAssets} imageBlocks={project.blocks.filter(b=>b.type==='image')} onClose={()=>setAssetOpen(false)} onAttach={(blockId,assetId)=>{attachAsset(blockId,assetId);setAssetOpen(false)}} onAdded={a=>setAssets(rows=>[a,...rows])} onDeleted={id=>setAssets(rows=>rows.filter(r=>r.assetId!==id))}/>}
     {integrationOpen&&<BlogIntegrationModal advertiserId={project.advertiserId} onClose={()=>setIntegrationOpen(false)} onSaved={()=>{setIntegrationOpen(false);setNotice('블로그 연동 설정을 저장했습니다.');}}/>}
