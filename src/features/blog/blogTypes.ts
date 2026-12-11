@@ -59,7 +59,7 @@ export type BlogStyleProfile = {
   sourceTexts:string[];
   updatedAt?:string;
 };
-export type BlogAsset = {assetId:string;advertiserId:string;name:string;url:string;tags:string[];caption:string;filePath?:string;createdAt:string};
+export type BlogAsset = {assetId:string;advertiserId:string;name:string;url:string;tags:string[];caption:string;filePath?:string;createdAt:string;/** 'studio-asset' = 자산 메뉴에서 등록한 이미지 */source?:'studio-asset'};
 /** 오토포스트 Pro 요청에 실어 보내는 사진 항목 */
 export type PhotoEntry = {id:string|number;tags:string;caption:string;url?:string};
 export type ComplianceIssue = {

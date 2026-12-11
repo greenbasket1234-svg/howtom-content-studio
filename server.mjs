@@ -332,7 +332,108 @@ async function ensureAssetTables() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS idx_content_assets_tenant ON content_assets(tenant_id, asset_type);
+    -- 문서 자산의 본문 텍스트(파일 업로드·직접 입력). 블로그 참고자료로 불러옵니다.
+    ALTER TABLE content_assets ADD COLUMN IF NOT EXISTS content TEXT;
   `);
+}
+
+// ── 자산(content_assets) ↔ 블로그 사진 라이브러리 연결 ──────────────────
+// 자산 페이지에 등록한 이미지(URL 있는 것)를 블로그 사진 라이브러리와 같은 모양으로 돌려줍니다.
+// advertiserIds가 배열이면 그 광고주 자산만, null이면 전체(공통 자산 포함)입니다.
+async function listStudioImageAssets(tenantId, advertiserIds) {
+  if (!pgPool) return [];
+  const params = [tenantId];
+  let scope = '';
+  if (advertiserIds !== null) { params.push(advertiserIds); scope = ` AND advertiser_id::text = ANY($2::text[])`; }
+  const r = await pgPool.query(
+    `SELECT id, advertiser_id::text as "advertiserId", name, url, tags, memo, created_at as "createdAt"
+       FROM content_assets WHERE tenant_id=$1 AND asset_type='image' AND url IS NOT NULL AND url <> ''${scope}
+      ORDER BY created_at DESC LIMIT 300`, params).catch(() => ({ rows: [] }));
+  return r.rows.map(a => ({
+    assetId: a.id, advertiserId: a.advertiserId || '', name: a.name, url: a.url,
+    tags: Array.isArray(a.tags) ? a.tags : [], caption: a.memo || '',
+    createdAt: a.createdAt, source: 'studio-asset',
+  }));
+}
+
+// multipart/form-data 본문을 읽어 { fields, file } 로 돌려줍니다(Node 내장만 사용).
+async function readMultipart(req, maxBytes) {
+  const contentType = req.headers['content-type'] || '';
+  const boundaryMatch = contentType.match(/boundary=([^\s;]+)/);
+  if (!contentType.includes('multipart/form-data') || !boundaryMatch) throw Object.assign(new Error('multipart/form-data 형식으로 전송하세요.'), { status: 400 });
+  const declared = parseInt(req.headers['content-length'] || '0', 10);
+  if (declared > maxBytes) { req.resume(); throw Object.assign(new Error(`파일이 너무 큽니다. ${Math.round(maxBytes / 1024 / 1024)}MB 이하로 올려주세요.`), { status: 413 }); }
+  const boundary = '--' + boundaryMatch[1].replace(/^"|"$/g, '');
+  const chunks = []; let received = 0;
+  for await (const chunk of req) {
+    received += chunk.length;
+    if (received > maxBytes) { req.destroy(); throw Object.assign(new Error(`파일이 너무 큽니다. ${Math.round(maxBytes / 1024 / 1024)}MB 이하로 올려주세요.`), { status: 413 }); }
+    chunks.push(chunk);
+  }
+  const buf = Buffer.concat(chunks);
+  const fields = {}; let file = null;
+  let start = buf.indexOf(boundary);
+  while (start !== -1) {
+    start += boundary.length;
+    if (buf.slice(start, start + 2).toString() === '--') break;
+    if (buf.slice(start, start + 2).toString() === '\r\n') start += 2;
+    const headerEnd = buf.indexOf('\r\n\r\n', start);
+    if (headerEnd === -1) break;
+    const header = buf.slice(start, headerEnd).toString('utf-8');
+    const bodyStart = headerEnd + 4;
+    const nextBound = buf.indexOf('\r\n' + boundary, bodyStart);
+    const body = buf.slice(bodyStart, nextBound === -1 ? buf.length : nextBound);
+    const nameMatch = header.match(/name="([^"]+)"/);
+    const fileMatch = header.match(/filename="([^"]*)"/);
+    const ctMatch = header.match(/Content-Type:\s*([^\r\n]+)/i);
+    if (nameMatch) {
+      if (fileMatch && fileMatch[1]) file = { name: fileMatch[1], mime: ctMatch ? ctMatch[1].trim() : 'application/octet-stream', data: body };
+      else fields[nameMatch[1]] = body.toString('utf-8');
+    }
+    start = nextBound === -1 ? -1 : nextBound;
+  }
+  return { fields, file };
+}
+
+// 업로드 이미지를 검증·리사이즈(긴 변 1280px, JPEG 82)해 저장하고 공개 URL을 돌려줍니다.
+// 블로그 사진 업로드와 같은 저장소(blog_asset_files + Cloudinary)를 씁니다.
+async function storeUploadedImage(req, tenantId, assetId, file) {
+  const ALLOWED = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+  if (!ALLOWED.some(m => file.mime.startsWith(m))) throw Object.assign(new Error(`허용되지 않는 파일 형식입니다(${file.mime}). JPEG·PNG·WEBP·GIF만 올릴 수 있습니다.`), { status: 400 });
+  const sharp = (await import('sharp').catch(() => null))?.default;
+  if (!sharp) throw Object.assign(new Error('서버에 sharp가 없어 이미지를 처리할 수 없습니다.'), { status: 500 });
+  let data;
+  try {
+    const img = sharp(file.data).rotate();
+    const meta = await img.metadata();
+    const w = meta.width || 0, h = meta.height || 0;
+    let pipeline = img.toColorspace('srgb');
+    if (Math.max(w, h) > 1280) pipeline = pipeline.resize({ width: w >= h ? 1280 : undefined, height: h > w ? 1280 : undefined, fit: 'inside', withoutEnlargement: true });
+    data = await pipeline.jpeg({ quality: 82 }).toBuffer();
+  } catch {
+    throw Object.assign(new Error('유효한 이미지 파일이 아닙니다. JPEG·PNG·WEBP 파일을 올려주세요.'), { status: 400 });
+  }
+  await pgPool.query('INSERT INTO blog_asset_files (id, tenant_id, mime_type, size_bytes, data) VALUES ($1,$2,$3,$4,$5)', [assetId, tenantId, 'image/jpeg', data.length, data]);
+  const cloudinaryUrl = await uploadToCloudinary(data, 'image/jpeg', assetId);
+  if (cloudinaryUrl) return cloudinaryUrl;
+  const host = req.headers.host || '';
+  const railwayDomain = process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '';
+  const isSecure = process.env.SITE_URL || railwayDomain || host.includes('railway.app') || host.includes('howtom');
+  const baseUrl = (process.env.SITE_URL || railwayDomain || `${isSecure ? 'https' : 'http'}://${host}`).replace(/\/$/, '');
+  return `${baseUrl}/photos/${assetId}.jpg`;
+}
+
+// 문서 파일에서 텍스트를 꺼냅니다. 현재는 텍스트 계열(TXT·MD·CSV·JSON)만 지원합니다.
+function extractDocumentText(file) {
+  const lower = file.name.toLowerCase();
+  const isText = /\.(txt|md|markdown|csv|tsv|json)$/.test(lower) || file.mime.startsWith('text/');
+  if (!isText) throw Object.assign(new Error('문서 파일은 TXT·MD·CSV만 올릴 수 있습니다. PDF·워드는 내용을 복사해 "본문"에 붙여 넣어 주세요.'), { status: 400 });
+  let text = file.data.toString('utf-8').replace(/^\uFEFF/, '');
+  if (text.includes('\uFFFD')) {
+    // UTF-8이 아니면(윈도우 메모장 ANSI 등) EUC-KR로 다시 읽어 봅니다.
+    try { text = new TextDecoder('euc-kr').decode(file.data); } catch { /* 그대로 사용 */ }
+  }
+  return text.replace(/\r\n/g, '\n').replace(/\u0000/g, '').trim();
 }
 
 async function ensureReferenceTables() {
@@ -1071,8 +1172,8 @@ async function callBlogGenerationProvider(brief) {
         `SELECT data FROM blog_assets WHERE tenant_id=$1 AND data->>'advertiserId'=$2 ORDER BY created_at DESC LIMIT 200`,
         [tenantId, brief.advertiserId]
       ).catch(() => ({ rows: [] }));
-      photosPayload = assetRows.rows
-        .map(r => r.data)
+      const studioImages = await listStudioImageAssets(tenantId, [brief.advertiserId]);
+      photosPayload = [...assetRows.rows.map(r => r.data), ...studioImages]
         .filter(a => {
           if (!a?.url) return false;
           if (a.url.startsWith('data:')) return false; // base64: API 거부(400)
@@ -2246,8 +2347,74 @@ const server = http.createServer(async (req, res) => {
             params.push(payload.advertiserIds);
             clauses.push(`advertiser_id::text = ANY($${params.length}::text[])`);
           }
-          const r = await pgPool.query(`SELECT id, advertiser_id::text as "advertiserId", asset_type as "assetType", name, url, tags, memo, created_at as "createdAt" FROM content_assets WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`, params);
+          const advFilter = cleanText(q.get('advertiserId') || '', 120);
+          if (advFilter) { params.push(advFilter); clauses.push(`(advertiser_id::text = $${params.length} OR advertiser_id IS NULL)`); }
+          const r = await pgPool.query(`SELECT ca.id, ca.advertiser_id::text as "advertiserId", adv.name as "advertiserName", ca.asset_type as "assetType", ca.name, ca.url, ca.tags, ca.memo, ca.content, ca.created_at as "createdAt" FROM content_assets ca LEFT JOIN advertisers adv ON adv.id = ca.advertiser_id WHERE ${clauses.map(c => c.replace(/\b(tenant_id|asset_type|advertiser_id)\b/g, 'ca.$1')).join(' AND ')} ORDER BY ca.created_at DESC`, params);
           return sendJson(res, 200, r.rows);
+        }
+
+        // ── 자산 파일 업로드: 이미지(리사이즈 후 저장) · 문서(텍스트 추출) ──
+        if (req.method === 'POST' && pathname === '/api/assets/upload') {
+          let parsed;
+          try { parsed = await readMultipart(req, 30 * 1024 * 1024); }
+          catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+          const { fields, file } = parsed;
+          const assetType = cleanText(fields.assetType, 20);
+          if (!file || !file.data.length) return sendJson(res, 400, { error: '파일이 없습니다.' });
+          if (assetType !== 'image' && assetType !== 'document') return sendJson(res, 400, { error: '이미지·문서만 파일로 올릴 수 있습니다. 영상은 URL로 등록해 주세요.' });
+          let advertiserUuid = null, advertiserName = null;
+          if (fields.advertiserId) {
+            if (!ctxCanAccessAdvertiser(payload, fields.advertiserId)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
+            const advRes = await pgPool.query(`SELECT id, name FROM advertisers WHERE tenant_id=$1 AND id::text=$2`, [tenantId, fields.advertiserId]);
+            if (advRes.rows[0]) { advertiserUuid = advRes.rows[0].id; advertiserName = advRes.rows[0].name; }
+          } else if (payload.advertiserIds !== null) {
+            return sendJson(res, 400, { error: '광고주를 선택하세요.' });
+          }
+          const id = makeId('asset');
+          const name = cleanText(fields.name || file.name.replace(/\.[^.]+$/, '') || '자산', 200);
+          const tags = String(fields.tags || '').split(',').map(t => cleanText(t, 60)).filter(Boolean);
+          const memo = cleanText(fields.memo || '', 1000) || null;
+          let url = null, content = null;
+          try {
+            if (assetType === 'image') url = await storeUploadedImage(req, tenantId, id, file);
+            else content = cleanText(extractDocumentText(file), 50000);
+          } catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+          if (assetType === 'document' && !content) return sendJson(res, 400, { error: '문서에서 읽을 수 있는 내용이 없습니다.' });
+          await pgPool.query(`INSERT INTO content_assets (id, tenant_id, advertiser_id, asset_type, name, url, tags, memo, content) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+            [id, tenantId, advertiserUuid, assetType, name, url, tags, memo, content]);
+          return sendJson(res, 201, { id, advertiserId: advertiserUuid, advertiserName, assetType, name, url, tags, memo, content, createdAt: new Date().toISOString() });
+        }
+
+        // ── 문서 자산 요약: 블로그 참고자료(최대 1,000자)에 맞게 줄입니다 ──
+        const summaryMatch = pathname.match(/^\/api\/assets\/([^/]+)\/summary$/);
+        if (summaryMatch && req.method === 'POST') {
+          const id = decodeURIComponent(summaryMatch[1]);
+          const body = await readJson(req);
+          const maxChars = Math.max(100, Math.min(1000, Number(body.maxChars) || 1000));
+          const cur = await pgPool.query(`SELECT advertiser_id::text as "advertiserId", name, content, memo FROM content_assets WHERE tenant_id=$1 AND id=$2`, [tenantId, id]);
+          const row = cur.rows[0];
+          if (!row) return sendJson(res, 404, { error: '자산을 찾을 수 없습니다.' });
+          if (row.advertiserId ? !ctxCanAccessAdvertiser(payload, row.advertiserId) : payload.advertiserIds !== null) return sendJson(res, 403, { error: '이 자산에 접근할 권한이 없습니다.' });
+          const source = String(row.content || row.memo || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+          if (!source) return sendJson(res, 400, { error: '이 문서에는 본문이 없습니다.' });
+          if (source.length <= maxChars) return sendJson(res, 200, { text: source, summarized: false });
+          if (aiInsightsConfigured()) {
+            try {
+              const out = await callAiInsights(
+                '당신은 블로그 원고 작성을 돕는 편집자입니다. 주어진 광고주 자료에서 블로그 글에 반영해야 할 사실(서비스·가격·위치·연락처·특장점·주의사항 등)만 한국어로 간결하게 요약합니다. 없는 내용을 지어내지 말고, 머리말 없이 요약 본문만 출력하세요.',
+                `아래 자료를 공백 포함 ${maxChars - 50}자 이내로 핵심만 요약하세요.\n\n[자료명] ${row.name}\n[본문]\n${source.slice(0, 30000)}`);
+              const text = String(out || '').trim().slice(0, maxChars);
+              if (text) return sendJson(res, 200, { text, summarized: true, by: 'ai' });
+            } catch (e) { console.warn('[자산 요약] AI 요약 실패, 앞부분으로 대체:', e?.message); }
+          }
+          // AI가 없거나 실패하면 문장 단위로 앞부분을 잘라 씁니다.
+          let text = '';
+          for (const sentence of source.split(/(?<=[.!?。]|다\.)\s+|\n+/)) {
+            if ((text + (text ? ' ' : '') + sentence).length > maxChars - 1) break;
+            text += (text ? ' ' : '') + sentence;
+          }
+          if (!text) text = source.slice(0, maxChars - 1);
+          return sendJson(res, 200, { text: text + '…', summarized: true, by: 'truncate' });
         }
         if (req.method === 'POST' && pathname === '/api/assets') {
           const body = await readJson(req);
@@ -2262,9 +2429,10 @@ const server = http.createServer(async (req, res) => {
             const advRes = await pgPool.query(`SELECT id, name FROM advertisers WHERE tenant_id=$1 AND id::text=$2`, [tenantId, body.advertiserId]);
             if (advRes.rows[0]) { advertiserUuid = advRes.rows[0].id; advertiserName = advRes.rows[0].name; }
           }
-          await pgPool.query(`INSERT INTO content_assets (id, tenant_id, advertiser_id, asset_type, name, url, tags, memo) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-            [id, tenantId, advertiserUuid, assetType, name, cleanText(body.url || '', 1000) || null, tags, cleanText(body.memo || '', 1000) || null]);
-          return sendJson(res, 201, { id, advertiserId: advertiserUuid, advertiserName, assetType, name, url: body.url || null, tags, createdAt: new Date().toISOString() });
+          const content = assetType === 'document' ? (cleanText(body.content || '', 50000) || null) : null;
+          await pgPool.query(`INSERT INTO content_assets (id, tenant_id, advertiser_id, asset_type, name, url, tags, memo, content) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+            [id, tenantId, advertiserUuid, assetType, name, cleanText(body.url || '', 1000) || null, tags, cleanText(body.memo || '', 1000) || null, content]);
+          return sendJson(res, 201, { id, advertiserId: advertiserUuid, advertiserName, assetType, name, url: body.url || null, tags, memo: body.memo || null, content, createdAt: new Date().toISOString() });
         }
         const assetMatch = pathname.match(/^\/api\/assets\/([^/]+)$/);
         if (assetMatch && req.method === 'DELETE') {
@@ -2274,6 +2442,7 @@ const server = http.createServer(async (req, res) => {
           if (!assetCheck.rows[0]) return sendJson(res, 404, { error: '자산을 찾을 수 없습니다.' });
           if (!ctxCanAccessAdvertiser(payload, assetCheck.rows[0].advertiserId)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
           await pgPool.query(`DELETE FROM content_assets WHERE tenant_id=$1 AND id=$2`, [tenantId, id]);
+          await pgPool.query('DELETE FROM blog_asset_files WHERE id=$1 AND tenant_id=$2', [id, String(tenantId)]).catch(() => {});
           return sendJson(res, 200, { ok: true });
         }
       }
@@ -3126,11 +3295,14 @@ const server = http.createServer(async (req, res) => {
             } catch { return url; }
           };
 
-          return sendJson(res, 200, await Promise.all(r.rows.map(async row => {
+          const blogRows = await Promise.all(r.rows.map(async row => {
             const d = row.data || {};
             const url = await fixUrl({ ...d, assetId: row.id });
             return { ...d, assetId: row.id, url };
-          })));
+          }));
+          // 자산 메뉴에 등록한 이미지도 사진 라이브러리에 함께 보여줍니다(source: 'studio-asset').
+          const studioImages = await listStudioImageAssets(tenantId, payload.advertiserIds);
+          return sendJson(res, 200, [...blogRows, ...studioImages]);
         }
         if (req.method === 'POST' && pathname === '/api/blog/assets') {
           const body = await readJson(req);
@@ -3328,7 +3500,20 @@ const server = http.createServer(async (req, res) => {
         if (assetDeleteMatch && req.method === 'PATCH') {
           const assetId = assetDeleteMatch[1];
           const cur = await pgPool.query('SELECT data FROM blog_assets WHERE tenant_id=$1 AND id=$2', [tenantId, assetId]);
-          if (!cur.rows.length) return sendJson(res, 404, { error: '자산을 찾을 수 없습니다.' });
+          if (!cur.rows.length) {
+            // 자산 메뉴에서 등록한 이미지면 content_assets를 고칩니다.
+            const ca = await pgPool.query(`SELECT advertiser_id::text as "advertiserId" FROM content_assets WHERE tenant_id=$1 AND id=$2 AND asset_type='image'`, [tenantId, assetId]);
+            if (!ca.rows[0]) return sendJson(res, 404, { error: '자산을 찾을 수 없습니다.' });
+            if (ca.rows[0].advertiserId ? !ctxCanAccessAdvertiser(payload, ca.rows[0].advertiserId) : payload.advertiserIds !== null) return sendJson(res, 403, { error: '이 자산에 접근할 권한이 없습니다.' });
+            const b = await readJson(req);
+            const sets = []; const vals = [tenantId, assetId];
+            if (b.name !== undefined) { vals.push(cleanText(String(b.name), 200)); sets.push(`name=$${vals.length}`); }
+            if (Array.isArray(b.tags)) { vals.push(b.tags.map(t => cleanText(String(t), 60)).filter(Boolean)); sets.push(`tags=$${vals.length}`); }
+            if (b.caption !== undefined) { vals.push(cleanText(String(b.caption), 1000) || null); sets.push(`memo=$${vals.length}`); }
+            if (sets.length) await pgPool.query(`UPDATE content_assets SET ${sets.join(', ')} WHERE tenant_id=$1 AND id=$2`, vals);
+            const rows = await listStudioImageAssets(tenantId, null);
+            return sendJson(res, 200, rows.find(x => x.assetId === assetId) || { assetId });
+          }
           const data = cur.rows[0].data;
           if (!ctxCanAccessAdvertiser(payload, data.advertiserId)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
           const body = await readJson(req);
@@ -3344,7 +3529,15 @@ const server = http.createServer(async (req, res) => {
         if (assetDeleteMatch && req.method === 'DELETE') {
           const assetId = assetDeleteMatch[1];
           const cur = await pgPool.query('SELECT data FROM blog_assets WHERE tenant_id=$1 AND id=$2', [tenantId, assetId]);
-          if (!cur.rows.length) return sendJson(res, 404, { error: '자산을 찾을 수 없습니다.' });
+          if (!cur.rows.length) {
+            // 자산 메뉴 이미지: content_assets와 저장 파일을 함께 지웁니다.
+            const ca = await pgPool.query(`SELECT advertiser_id::text as "advertiserId" FROM content_assets WHERE tenant_id=$1 AND id=$2 AND asset_type='image'`, [tenantId, assetId]);
+            if (!ca.rows[0]) return sendJson(res, 404, { error: '자산을 찾을 수 없습니다.' });
+            if (ca.rows[0].advertiserId ? !ctxCanAccessAdvertiser(payload, ca.rows[0].advertiserId) : payload.advertiserIds !== null) return sendJson(res, 403, { error: '이 자산에 접근할 권한이 없습니다.' });
+            await pgPool.query('DELETE FROM content_assets WHERE tenant_id=$1 AND id=$2', [tenantId, assetId]);
+            await pgPool.query('DELETE FROM blog_asset_files WHERE id=$1 AND tenant_id=$2', [assetId, String(tenantId)]).catch(() => {});
+            return sendJson(res, 200, { ok: true });
+          }
           const data = cur.rows[0].data;
           if (!ctxCanAccessAdvertiser(payload, data.advertiserId)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
           // base64 저장 방식에서는 파일시스템에 별도 파일이 없으므로 DB 레코드만 삭제합니다.

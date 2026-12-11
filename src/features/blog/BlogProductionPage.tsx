@@ -11,6 +11,7 @@ import { apiFetch } from '../../context/AuthContext';
 import { useAdvertiserContext } from '../../context/AdvertiserContext';
 import { useAuth } from '../../context/AuthContext';
 import { blogApi, OverageConfirmRequiredError } from './blogApi';
+import { assetsApi, type ContentAsset } from '../assets/assetsApi';
 import { analyzeBlogSeo } from './blogSeoEngine';
 import { analyzeCompliance, isMedicalIndustry } from './complianceEngine';
 import type { BlogAsset, BlogBlock, BlogBlockType, BlogProject, BlogStyleProfile } from './blogTypes';
@@ -151,6 +152,7 @@ export function BlogProductionPage(){
   const [activeSide,setActiveSide]=useState<'seo'|'compliance'|'photos'>('seo');
   const [styleOpen,setStyleOpen]=useState(false);
   const [assetOpen,setAssetOpen]=useState(false);
+  const [refDocsOpen,setRefDocsOpen]=useState(false);
   const [integrationOpen,setIntegrationOpen]=useState(false);
   const [apiSendOpen,setApiSendOpen]=useState(false);
   const [aiStatus,setAiStatus]=useState<{configured:boolean;provider:string|null;verifiedAt?:string|null}|null>(null);
@@ -399,6 +401,7 @@ export function BlogProductionPage(){
             </small>
           </span>
           <textarea rows={4} value={project.referenceText} onChange={e=>patchLocal({referenceText:e.target.value.slice(0,1000)})} placeholder="광고주가 제공한 핵심 정보나 반드시 반영할 내용을 입력하세요. (최대 1,000자)" disabled={project.medicalReview.locked}/>
+          <button type="button" className="btn secondary mini" style={{alignSelf:'flex-start',marginTop:6}} onClick={e=>{e.preventDefault();setRefDocsOpen(true);}} disabled={project.medicalReview.locked}><FileText size={13}/> 자산 문서 불러오기</button>
         </label>
         <div className="blog26-options">
           <label><input type="checkbox" checked={project.options.style} onChange={e=>patchLocal({options:{...project.options,style:e.target.checked}})}/> 기존 문체 반영</label>
@@ -458,6 +461,7 @@ export function BlogProductionPage(){
 
     </div>
     {styleOpen&&style&&<StyleModal profile={style} onClose={()=>setStyleOpen(false)} onSave={async next=>{const saved=await blogApi.saveStyle(project.advertiserId,next);setStyle(saved);setStyleOpen(false);setNotice('광고주 문체 프로필을 서버에 저장했습니다.');}}/>}
+    {refDocsOpen&&<ReferenceDocModal advertiserId={project.advertiserId} currentText={project.referenceText||''} onClose={()=>setRefDocsOpen(false)} onInsert={text=>{patchLocal({referenceText:text.slice(0,1000)});setRefDocsOpen(false);}}/>}
     {assetOpen&&<AssetModal advertiserId={project.advertiserId} assets={advertiserAssets} imageBlocks={project.blocks.filter(b=>b.type==='image')} onClose={()=>setAssetOpen(false)} onAttach={(blockId,assetId)=>{attachAsset(blockId,assetId);setAssetOpen(false)}} onAdded={a=>setAssets(rows=>[a,...rows])} onDeleted={id=>setAssets(rows=>rows.filter(r=>r.assetId!==id))}/>}
     {integrationOpen&&<BlogIntegrationModal advertiserId={project.advertiserId} onClose={()=>setIntegrationOpen(false)} onSaved={()=>{setIntegrationOpen(false);setNotice('블로그 연동 설정을 저장했습니다.');}}/>}
     {apiSendOpen&&integration&&<BlogApiSendModal integration={integration} onClose={()=>setApiSendOpen(false)} onSend={c=>void sendExternal(c)}/>}
@@ -587,6 +591,7 @@ function PhotoPanel({assets,project,onAttach,onRegister,onDelete,onUpdate}:{asse
               <b>{a.name}</b>
               <small>{a.tags.join(', ')||'태그 없음'}</small>
               {a.caption&&<small style={{color:'#5a6a83',marginTop:1}}>{a.caption}</small>}
+              {a.source==='studio-asset'&&<small style={{color:'#4f46e5',marginTop:1}}>자산 메뉴에서 등록</small>}
             </div>}
         {editing!==a.assetId&&<div className="photo-actions">
           <button className="blog26-photo-copy-btn" title="수정" onClick={()=>startEdit(a)} style={{color:'#2563eb'}}>수정</button>
@@ -634,6 +639,41 @@ function AutopostProPanel({project,advertiser,seat,industryCode}:{project:BlogPr
 function AdvertiserPanel({style,onEdit,project,advertiser}:{style:BlogStyleProfile|null;onEdit:()=>void;project:BlogProject;advertiser:ReturnType<typeof useAdvertisers>[0][number]|null}){return <section className="blog26-side-section"><div className="blog26-side-head"><div><b>광고주 정보·문체</b><span>{project.advertiserName}</span></div><button className="btn secondary mini" onClick={onEdit}>문체 편집</button></div><div className="blog26-info-list"><div><span>업종</span><b>{advertiser?.industry||project.industry||'미설정'}</b></div><div><span>전화번호</span><b>{advertiser?.phone||'미설정'}</b></div><div><span>주소</span><b>{advertiser?.address||'미설정'}</b></div><div><span>홈페이지</span><b>{advertiser?.website||'미설정'}</b></div><div><span>톤앤매너</span><b>{style?.tone||'미설정'}</b></div><div><span>문체 규칙</span><b>{style?.rules.length||0}개</b></div><div><span>선호 표현</span><b>{style?.preferredPhrases.length||0}개</b></div><div><span>금지 표현</span><b>{style?.prohibitedPhrases.length||0}개</b></div><div><span>기본 CTA</span><b>{style?.cta||'미설정'}</b></div><div><span>학습 참고 원문</span><b>{style?.sourceTexts.length||0}개</b></div></div><p className="blog26-muted">광고주 기본 정보와 문체 프로필을 콘텐츠 생성·검수의 컨텍스트로 사용합니다.</p></section>}
 
 function StyleModal({profile,onClose,onSave}:{profile:BlogStyleProfile;onClose:()=>void;onSave:(p:BlogStyleProfile)=>Promise<void>}){const [form,setForm]=useState(profile);return <div className="modal-backdrop" onClick={onClose}><div className="modal-card blog26-modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><div><h3>광고주 문체·자료</h3><p>광고주별 글쓰기 기준을 백엔드에 저장합니다.</p></div><button className="icon-btn" onClick={onClose}>×</button></div><div className="blog26-modal-form"><label>톤앤매너<input value={form.tone} onChange={e=>setForm({...form,tone:e.target.value})} placeholder="예: 친절한 전문가형"/></label><label>문체 규칙<textarea rows={4} value={form.rules.join('\n')} onChange={e=>setForm({...form,rules:split(e.target.value)})} placeholder="한 줄에 하나씩"/></label><label>선호 표현<textarea rows={3} value={form.preferredPhrases.join('\n')} onChange={e=>setForm({...form,preferredPhrases:split(e.target.value)})}/></label><label>사용하지 않을 표현<textarea rows={3} value={form.prohibitedPhrases.join('\n')} onChange={e=>setForm({...form,prohibitedPhrases:split(e.target.value)})}/></label><label>기본 CTA<input value={form.cta} onChange={e=>setForm({...form,cta:e.target.value})}/></label><label>기존 글/참고 원문<textarea rows={6} value={form.sourceTexts.join('\n\n---\n\n')} onChange={e=>setForm({...form,sourceTexts:e.target.value.split(/\n\s*---\s*\n/).map(x=>x.trim()).filter(Boolean)})} placeholder="기존 글을 붙여 넣고 글 사이를 --- 로 구분하세요."/></label></div><div className="modal-actions"><button className="btn secondary" onClick={onClose}>취소</button><button className="btn primary" onClick={()=>void onSave(form)}><Save size={14}/> 저장</button></div></div></div>}
+/** 자산 메뉴의 문서를 골라 참고자료(최대 1,000자)에 넣습니다. 넘치면 서버에서 요약합니다. */
+function ReferenceDocModal({advertiserId,currentText,onClose,onInsert}:{advertiserId:string;currentText:string;onClose:()=>void;onInsert:(text:string)=>void}){
+  const [docs,setDocs]=useState<ContentAsset[]|null>(null);
+  const [busy,setBusy]=useState<string|null>(null);
+  const [error,setError]=useState('');
+  const [replace,setReplace]=useState(!currentText.trim());
+  useEffect(()=>{assetsApi.list('document',advertiserId).then(setDocs).catch(e=>{setDocs([]);setError(e instanceof Error?e.message:'문서를 불러오지 못했습니다.');});},[advertiserId]);
+  const base=replace?'':currentText.trim();
+  const room=1000-(base?base.length+2:0);
+  const pick=async(doc:ContentAsset)=>{
+    setError('');
+    if(room<100){setError('참고자료가 거의 가득 찼습니다. "기존 내용 바꾸기"를 켜거나 내용을 줄여 주세요.');return;}
+    const raw=(doc.content||doc.memo||'').trim();
+    if(!raw){setError('이 문서에는 본문이 없습니다. 자산 메뉴에서 파일을 올리거나 본문을 붙여 넣어 주세요.');return;}
+    let text=raw.replace(/[ \t]+/g,' ').replace(/\n{3,}/g,'\n\n');
+    if(text.length>room){
+      setBusy(doc.id);
+      try{text=(await assetsApi.summary(doc.id,room)).text;}
+      catch(e){setError(e instanceof Error?e.message:'요약하지 못했습니다.');setBusy(null);return;}
+      setBusy(null);
+    }
+    onInsert(base?`${base}\n\n${text}`:text);
+  };
+  return <div className="modal-backdrop" onClick={onClose}><div className="modal-card blog26-modal" onClick={e=>e.stopPropagation()}>
+    <div className="modal-head"><div><h3>자산 문서 불러오기</h3><p>자산 &gt; 문서에 등록한 자료를 참고자료로 넣습니다. 1,000자가 넘으면 핵심만 요약해서 넣습니다.</p></div><button className="icon-btn" onClick={onClose}>×</button></div>
+    {currentText.trim()&&<label style={{display:'flex',gap:6,alignItems:'center',fontSize:12,margin:'4px 0 10px'}}><input type="checkbox" checked={replace} onChange={e=>setReplace(e.target.checked)}/> 기존 참고자료 바꾸기 (끄면 뒤에 덧붙임 · 남은 자리 {Math.max(0,room)}자)</label>}
+    {error&&<div style={{color:'#dc2626',fontSize:12,margin:'6px 0'}}>{error}</div>}
+    {docs===null?<p className="blog26-muted">불러오는 중...</p>:!docs.length?<p className="blog26-muted">등록된 문서가 없습니다. 자산 &gt; 문서에서 먼저 등록하세요.</p>:
+    <div style={{display:'flex',flexDirection:'column',gap:8,maxHeight:360,overflowY:'auto'}}>{docs.map(d=>{const len=(d.content||d.memo||'').length;return <div key={d.id} style={{display:'flex',alignItems:'center',gap:10,border:'1px solid #e2e8f0',borderRadius:8,padding:'8px 10px'}}>
+      <FileText size={16}/>
+      <div style={{flex:1,minWidth:0}}><b style={{fontSize:13}}>{d.name}</b><div style={{fontSize:11,color:'#64748b'}}>{d.advertiserId?'광고주 전용':'공통'} · {len?`본문 ${len.toLocaleString()}자${len>room?' → 요약해서 넣음':''}`:'본문 없음'}{d.tags.length?` · ${d.tags.join(', ')}`:''}</div></div>
+      <button className="btn primary mini" disabled={!!busy||!len} onClick={()=>void pick(d)}>{busy===d.id?'요약 중...':'넣기'}</button>
+    </div>;})}</div>}
+  </div></div>;
+}
 function AssetModal({advertiserId,assets,imageBlocks,onClose,onAttach,onAdded,onDeleted}:{advertiserId:string;assets:BlogAsset[];imageBlocks:BlogBlock[];onClose:()=>void;onAttach:(blockId:string,assetId:string)=>void;onAdded:(a:BlogAsset)=>void;onDeleted:(id:string)=>void}){
   const [tab,setTab]=useState<'upload'|'url'>('upload');
   const [name,setName]=useState('');const [url,setUrl]=useState('');const [tags,setTags]=useState('');const [caption,setCaption]=useState('');
