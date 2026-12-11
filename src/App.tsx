@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { useAuth } from './context/AuthContext';
 import { AdvertiserProvider } from './context/AdvertiserContext';
@@ -22,7 +22,12 @@ import { ReferenceSettingsPage } from './features/references/ReferenceSettingsPa
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user } = useAuth();
-  if (!user) return <Navigate to="/login" replace />;
+  const location = useLocation();
+  // 로그인 후 원래 가려던 화면(예: 유니버스 자동화 현황 '관리' → 특정 블로그 글)으로 돌아가도록 경로를 넘깁니다.
+  if (!user) {
+    const next = `${location.pathname}${location.search}`;
+    return <Navigate to={next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login'} replace />;
+  }
   return (
     <AdvertiserProvider>
       <Layout>{children}</Layout>

@@ -390,6 +390,53 @@ async function listStudioImageAssets(tenantId, advertiserIds) {
   }));
 }
 
+// ── 블로그 초안 참고자료(notes, 최대 1,000자) 구성 ─────────────────────────
+// 직접 입력한 참고자료 + 광고주의 '자산 > 문서'(본문이 있는 것)를 합쳐 1,000자 안에 담습니다.
+// 넘치면 AI로 소구점 위주 요약(같은 입력은 메모리에 캐시), AI가 없으면 문서별로 앞부분을 나눠 담습니다.
+const BLOG_NOTES_LIMIT = 1000;
+const blogNotesSummaryCache = new Map();
+async function buildBlogNotes(tenantId, advertiserId, manualText, excludedIds) {
+  const manual = String(manualText || '').trim().slice(0, BLOG_NOTES_LIMIT);
+  const excluded = new Set(Array.isArray(excludedIds) ? excludedIds.map(String) : []);
+  let docs = [];
+  if (pgPool && advertiserId) {
+    const r = await pgPool.query(
+      `SELECT id, name, tags, content FROM content_assets
+        WHERE tenant_id=$1 AND asset_type='document' AND advertiser_id::text=$2 AND content IS NOT NULL AND length(trim(content)) > 0
+        ORDER BY created_at DESC LIMIT 30`, [tenantId, advertiserId]).catch(() => ({ rows: [] }));
+    docs = r.rows.filter(d => !excluded.has(d.id));
+    // '소구점'·'필수' 태그 문서를 앞에 둡니다.
+    const priority = d => (Array.isArray(d.tags) && d.tags.some(t => /소구|필수|강조/.test(t)) ? 0 : 1);
+    docs.sort((a, b) => priority(a) - priority(b));
+  }
+  const room = BLOG_NOTES_LIMIT - (manual ? manual.length + 2 : 0);
+  if (!docs.length || room < 80) return { notes: manual, usedDocs: [], summarized: false };
+  const clean = t => String(t).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const docsText = docs.map(d => `[${d.name}]\n${clean(d.content)}`).join('\n\n');
+  let docPart = docsText; let summarized = false;
+  if (docsText.length > room) {
+    summarized = true;
+    const key = crypto.createHash('sha256').update(`${room}|${docsText}`).digest('hex');
+    docPart = blogNotesSummaryCache.get(key) || '';
+    if (!docPart && aiInsightsConfigured()) {
+      try {
+        const out = await callAiInsights(
+          '당신은 블로그 원고 작성을 돕는 편집자입니다. 광고주가 블로그에 꼭 들어가길 원하는 소구점·사실(서비스·가격·지역·연락처·차별점·이벤트 등)을 빠짐없이, 중복 없이 한국어 개조식으로 압축합니다. 없는 내용을 지어내지 말고 머리말 없이 본문만 출력하세요.',
+          `아래 광고주 자료들을 공백 포함 ${room - 40}자 이내로 압축하세요. 앞에 있는 자료일수록 중요합니다.\n\n${docsText.slice(0, 30000)}`);
+        docPart = String(out || '').trim().slice(0, room);
+      } catch (e) { console.warn('[블로그 참고자료] AI 요약 실패, 앞부분으로 대체:', e?.message); }
+    }
+    if (!docPart) {
+      // 문서마다 같은 몫으로 앞부분을 잘라 담습니다.
+      const share = Math.max(60, Math.floor(room / docs.length) - 4);
+      docPart = docs.map(d => { const t = `[${d.name}] ${clean(d.content).replace(/\n+/g, ' ')}`; return t.length > share ? t.slice(0, share - 1) + '…' : t; }).join('\n').slice(0, room);
+    }
+    if (docPart) blogNotesSummaryCache.set(key, docPart);
+    if (blogNotesSummaryCache.size > 200) blogNotesSummaryCache.delete(blogNotesSummaryCache.keys().next().value);
+  }
+  return { notes: manual ? `${manual}\n\n${docPart}` : docPart, usedDocs: docs.map(d => ({ id: d.id, name: d.name })), summarized };
+}
+
 // multipart/form-data 본문을 읽어 { fields, file } 로 돌려줍니다(Node 내장만 사용).
 async function readMultipart(req, maxBytes) {
   const contentType = req.headers['content-type'] || '';
@@ -2862,6 +2909,11 @@ const server = http.createServer(async (req, res) => {
           const contentChanged = (safePatch.blocks !== undefined && JSON.stringify(safePatch.blocks) !== JSON.stringify(current.blocks))
             || (safePatch.selectedTitle !== undefined && safePatch.selectedTitle !== current.selectedTitle);
           if (contentChanged) updated.autopostCompliance = null;
+          // 처음 발행(상태 '발행' 또는 발행 URL 입력)된 시각을 남깁니다 - 유니버스 자동화 현황
+          // '오늘의 실행 타임라인'이 이 값으로 오늘 발행된 블로그를 보여줍니다. 한 번 기록되면 유지합니다.
+          const isPublishedNow = updated.status === 'published' || String(updated.publishedUrl || '').trim() !== '';
+          if (isPublishedNow && !current.publishedAt) updated.publishedAt = new Date().toISOString();
+          else if (current.publishedAt) updated.publishedAt = current.publishedAt;
           await pgPool.query(`UPDATE blog_projects SET data=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2`, [tenantId, id, JSON.stringify(updated)]);
           return sendJson(res, 200, updated);
         }
@@ -3092,9 +3144,17 @@ const server = http.createServer(async (req, res) => {
             length: cleanText(body.length || '', 20), numImages: body.numImages, confirmOverage: Boolean(body.confirmOverage),
             idempotencyKey,
           };
+          // 참고자료(notes): 직접 입력한 참고자료 + 광고주 문서 자산(이 글에서 제외한 것 빼고)을 1,000자로 합칩니다.
+          // 예전엔 여기서 referenceText를 brief에 넣지 않아 참고자료가 오토포스트 Pro로 전달되지 않았습니다.
+          const notesInfo = await buildBlogNotes(tenantId, verifiedAdvertiserId,
+            body.referenceText ?? projectRow.rows[0].data?.referenceText,
+            Array.isArray(body.excludedDocAssetIds) ? body.excludedDocAssetIds : projectRow.rows[0].data?.excludedDocAssetIds);
+          brief.referenceText = notesInfo.notes;
           // confirmOverage는 지문에서 제외합니다 - "초과 과금에 동의하고 같은 시도를 재개"는
           // 생성 내용을 바꾸는 게 아니라 진행 여부에 대한 사용자 결정이기 때문입니다.
           const fingerprintInput = { ...brief }; delete fingerprintInput.confirmOverage; delete fingerprintInput.idempotencyKey;
+          // 요약 결과는 호출마다 조금 달라질 수 있어 지문에서 뺍니다(같은 키 재시도가 막히지 않도록).
+          delete fingerprintInput.referenceText;
           const briefFingerprint = crypto.createHash('sha256').update(JSON.stringify(fingerprintInput)).digest('hex');
 
           const existing = await pgPool.query('SELECT * FROM blog_generation_requests WHERE tenant_id=$1 AND idempotency_key=$2', [tenantId, idempotencyKey]);
