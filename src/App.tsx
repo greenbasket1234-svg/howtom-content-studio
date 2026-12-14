@@ -9,6 +9,7 @@ import { LoginPage } from './pages/LoginPage';
 import { StubPage } from './pages/stub/StubPage';
 import { BlogProductionPage } from './features/blog/BlogProductionPage';
 import { AutopostProAdminPage } from './features/blog/AutopostProAdminPage';
+import { BlogDailyPage } from './features/blog/BlogDailyPage';
 import { AdCreationPage } from './features/ad/AdCreationPage';
 import { TemplatesPage } from './features/templates/TemplatesPage';
 import { DocumentWritingPage } from './features/document/DocumentWritingPage';
@@ -58,6 +59,7 @@ export default function App() {
 
       <Route path="/production/ad" element={<RequireAuth><AdCreationPage /></RequireAuth>} />
       <Route path="/production/blog" element={<RequireAuth><BlogProductionPage /></RequireAuth>} />
+      <Route path="/production/blog-daily" element={<RequireAuth><BlogDailyPage /></RequireAuth>} />
       <Route path="/production/image" element={<Stub title="이미지 제작" phase="PHASE 2" />} />
       <Route path="/production/video-script" element={<RequireAuth><VideoScriptPage /></RequireAuth>} />
       <Route path="/production/document" element={<RequireAuth><DocumentWritingPage /></RequireAuth>} />

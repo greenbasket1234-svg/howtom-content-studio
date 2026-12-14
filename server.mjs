@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ctxCanAccessAdvertiser } from './lib/studioHelpers.mjs';
 import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo } from './lib/sessionPolicy.mjs';
+import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4100);
@@ -1423,6 +1424,7 @@ async function ensureBlogTables() {
 if (pgPool) {
   ensureBlogTables().catch(error => console.error('[Content Studio] blog table check failed:', error?.message || error));
   ensureAutopostProSeatsTable().catch(error => console.error('[Content Studio] autopost pro seats table check failed:', error?.message || error));
+  ensureBlogDailyTables().catch(error => console.error('[Content Studio] blog daily table check failed:', error?.message || error));
   ensureAdTables().catch(error => console.error('[Content Studio] ad table check failed:', error?.message || error));
   ensureTemplateTables().catch(error => console.error('[Content Studio] template table check failed:', error?.message || error));
   ensureDocumentTables().catch(error => console.error('[Content Studio] document table check failed:', error?.message || error));
@@ -2870,6 +2872,102 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        // ── 매일 자동 글: 설정·실행·준비된 글 ───────────────────────────────
+        if (pathname.startsWith('/api/blog/daily/')) {
+          const advNames = async (ids) => {
+            if (!ids.length) return new Map();
+            const r = await pgPool.query('SELECT id::text AS id, name, industry, business_reg_no, autopost_pro_industry FROM advertisers WHERE tenant_id=$1 AND id::text = ANY($2::text[])', [tenantId, ids]);
+            return new Map(r.rows.map(a => [a.id, a]));
+          };
+          if (req.method === 'GET' && pathname === '/api/blog/daily/plans') {
+            const r = payload.advertiserIds !== null
+              ? await pgPool.query(`SELECT id, advertiser_id::text AS advertiser_id, data FROM blog_daily_plans WHERE tenant_id=$1 AND advertiser_id::text = ANY($2::text[]) ORDER BY created_at`, [tenantId, payload.advertiserIds])
+              : await pgPool.query(`SELECT id, advertiser_id::text AS advertiser_id, data FROM blog_daily_plans WHERE tenant_id=$1 ORDER BY created_at`, [tenantId]);
+            const advs = await advNames(r.rows.map(x => x.advertiser_id));
+            const items = [];
+            for (const row of r.rows) items.push(await dailyPlanView(tenantId, row, advs.get(row.advertiser_id)));
+            return sendJson(res, 200, { items, generationConfigured: blogGenerationConfigured(), hours: { min: DAILY_HOUR_MIN, max: DAILY_HOUR_MAX }, maxPerDay: DAILY_MAX_PER_DAY });
+          }
+          const planMatch = pathname.match(/^\/api\/blog\/daily\/plans\/([^/]+)(\/run)?$/);
+          if (planMatch) {
+            const advertiserId = decodeURIComponent(planMatch[1]);
+            if (!ctxCanAccessAdvertiser(payload, advertiserId)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
+            const advRes = await pgPool.query('SELECT id, name, industry, business_reg_no, autopost_pro_industry FROM advertisers WHERE tenant_id=$1 AND id::text=$2', [tenantId, advertiserId]);
+            const advertiser = advRes.rows[0];
+            if (!advertiser) return sendJson(res, 404, { error: '광고주를 찾을 수 없습니다.' });
+            const cur = await pgPool.query('SELECT id, advertiser_id::text AS advertiser_id, data FROM blog_daily_plans WHERE tenant_id=$1 AND advertiser_id=$2', [tenantId, advertiser.id]);
+            const curRow = cur.rows[0];
+            if (req.method === 'DELETE' && !planMatch[2]) {
+              // 설정만 지웁니다. 이미 만든 글은 블로그 목록에 그대로 남습니다.
+              await pgPool.query('DELETE FROM blog_daily_plans WHERE tenant_id=$1 AND advertiser_id=$2', [tenantId, advertiser.id]);
+              return sendJson(res, 200, { ok: true });
+            }
+            if (!(await dailyAutomationAllowed(payload, advertiserId))) return sendJson(res, 402, { error: DAILY_PAID_NOTICE, code: 'automation_plan_required' });
+            if (req.method === 'PUT' && !planMatch[2]) {
+              const body = await readJson(req);
+              const next = normalizeDailyPlanInput(body, curRow?.data || {});
+              if (!next.industry) next.industry = cleanText(advertiser.industry || '', 60);
+              if (!next.keyword) next.keyword = next.industry;
+              if (!next.keyword) return sendJson(res, 400, { error: '업종이나 메인 키워드를 넣어 주세요.' });
+              let row;
+              if (curRow) {
+                const u = await pgPool.query('UPDATE blog_daily_plans SET data=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING id, advertiser_id::text AS advertiser_id, data', [tenantId, curRow.id, JSON.stringify(next)]);
+                row = u.rows[0];
+              } else {
+                const id = makeId('daily');
+                const i = await pgPool.query(
+                  `INSERT INTO blog_daily_plans (id, tenant_id, advertiser_id, data) VALUES ($1,$2,$3,$4)
+                   ON CONFLICT (tenant_id, advertiser_id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()
+                   RETURNING id, advertiser_id::text AS advertiser_id, data`,
+                  [id, tenantId, advertiser.id, JSON.stringify({ ...next, history: [], round: 1, createdBy: payload.email || '' })]);
+                row = i.rows[0];
+              }
+              return sendJson(res, 200, await dailyPlanView(tenantId, row, advertiser));
+            }
+            if (req.method === 'POST' && planMatch[2]) {
+              if (!curRow) return sendJson(res, 404, { error: '먼저 설정을 저장해 주세요.' });
+              if (!blogGenerationConfigured()) return sendJson(res, 400, { error: '블로그 글 생성 API가 아직 연결되지 않았습니다.' });
+              const body = await readJson(req);
+              const { date } = kstNow();
+              const todayDone = await pgPool.query(
+                `SELECT count(*)::int AS n FROM blog_projects WHERE tenant_id=$1 AND data->'dailyPlan'->>'planId'=$2 AND data->'dailyPlan'->>'date'=$3 AND data->'dailyPlan'->>'key' NOT LIKE '%-x-%'`,
+                [tenantId, curRow.id, date]);
+              const needToday = (todayDone.rows[0]?.n || 0) < (curRow.data?.perDay || 1);
+              const extraKey = needToday ? '' : cleanText(body.idempotencyKey || '', 100);
+              if (!needToday && !extraKey) return sendJson(res, 400, { error: 'idempotencyKey가 필요합니다.' });
+              const out = await runDailyPlanToday(tenantId, curRow.id, { extraKey });
+              if (out.status === 'busy') return sendJson(res, 409, { error: out.message });
+              const fresh = await pgPool.query('SELECT id, advertiser_id::text AS advertiser_id, data FROM blog_daily_plans WHERE tenant_id=$1 AND id=$2', [tenantId, curRow.id]);
+              return sendJson(res, 200, { status: out.status, created: out.created, failed: out.failed, stopped: out.stopped, message: out.message, plan: await dailyPlanView(tenantId, fresh.rows[0], advertiser) });
+            }
+          }
+          if (req.method === 'GET' && (pathname === '/api/blog/daily/posts' || pathname === '/api/blog/daily/unseen')) {
+            const q = new URL(req.url, 'http://x').searchParams;
+            const wantAdv = cleanText(q.get('advertiserId') || '', 120);
+            if (wantAdv && !ctxCanAccessAdvertiser(payload, wantAdv)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
+            const params = [tenantId];
+            let where = `tenant_id=$1 AND data ? 'dailyPlan'`;
+            if (wantAdv) { params.push(wantAdv); where += ` AND advertiser_id::text=$${params.length}`; }
+            else if (payload.advertiserIds !== null) { params.push(payload.advertiserIds); where += ` AND advertiser_id::text = ANY($${params.length}::text[])`; }
+            if (pathname === '/api/blog/daily/unseen') {
+              const r = await pgPool.query(`SELECT count(*)::int AS n FROM blog_projects WHERE ${where} AND (data->'dailyPlan'->>'seenAt') IS NULL AND COALESCE(data->>'status','') <> 'published'`, params);
+              return sendJson(res, 200, { count: r.rows[0]?.n || 0 });
+            }
+            const r = await pgPool.query(`SELECT id, advertiser_id::text AS advertiser_id, data FROM blog_projects WHERE ${where} ORDER BY created_at DESC LIMIT 60`, params);
+            const advs = await advNames([...new Set(r.rows.map(x => x.advertiser_id).filter(Boolean))]);
+            return sendJson(res, 200, { items: r.rows.map(row => dailyPostView(row, advs.get(row.advertiser_id)?.name)) });
+          }
+          const seenMatch = pathname.match(/^\/api\/blog\/daily\/posts\/([^/]+)\/seen$/);
+          if (seenMatch && req.method === 'POST') {
+            const id = decodeURIComponent(seenMatch[1]);
+            const cur = await pgPool.query(`SELECT advertiser_id::text AS advertiser_id FROM blog_projects WHERE tenant_id=$1 AND id=$2 AND data ? 'dailyPlan'`, [tenantId, id]);
+            if (!cur.rows[0] || !ctxCanAccessAdvertiser(payload, cur.rows[0].advertiser_id)) return sendJson(res, 404, { error: '글을 찾을 수 없습니다.' });
+            await pgPool.query(`UPDATE blog_projects SET data = jsonb_set(data, '{dailyPlan,seenAt}', to_jsonb($3::text)), updated_at=now() WHERE tenant_id=$1 AND id=$2 AND (data->'dailyPlan'->>'seenAt') IS NULL`, [tenantId, id, new Date().toISOString()]);
+            return sendJson(res, 200, { ok: true });
+          }
+          return sendJson(res, 404, { error: '찾을 수 없는 주소입니다.' });
+        }
+
         if (req.method === 'GET' && pathname === '/api/blog/projects') {
           const r = payload.advertiserIds !== null
             ? await pgPool.query(`SELECT id, data FROM blog_projects WHERE tenant_id=$1 AND advertiser_id::text = ANY($2::text[]) ORDER BY created_at DESC`, [tenantId, payload.advertiserIds])
@@ -3697,6 +3795,269 @@ const server = http.createServer(async (req, res) => {
 // 안에서 정해진 시간마다 실행합니다. 수집이 느리거나 하나 실패해도 웹 화면 응답에는
 // 영향을 주지 않도록, 흐름을 절대 막지 않고(non-blocking) 에러를 전부 잡아서 넘어갑니다.
 // ============================================================
+// ── 매일 자동 블로그 글 ──────────────────────────────────────────────────────
+// 광고주별로 업종·메인 키워드·하루 글 수·준비 시각을 정해 두면, 매일 그 시각(한국시간)에
+// 주제를 돌려 가며 블로그 초안을 미리 만들어 둡니다. 네이버는 글쓰기 API가 없어서 발행은
+// 사람이 '매일 자동 글' 화면에서 복사해 붙여넣습니다.
+// - 글 생성은 기존 블로그 생성과 같은 경로(오토포스트 Pro)와 같은 HOWTOM 월 한도를 씁니다.
+// - 오토포스트 Pro 기본 제공량을 넘으면 초과 과금에 자동으로 동의하지 않고 그날은 멈춥니다.
+// - 같은 날·같은 순번의 글은 고정된 키(daily-계획-날짜-순번)로 만들어 두 번 생기지 않습니다.
+const DAILY_MAX_PER_DAY = 3;
+const DAILY_HOUR_MIN = 5;
+const DAILY_HOUR_MAX = 12;
+const DAILY_MAX_ATTEMPTS = 3; // 실패했을 때 같은 날 다시 시도하는 횟수(1시간 간격)
+
+async function ensureBlogDailyTables() {
+  if (!pgPool) return;
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS blog_daily_plans (
+      id TEXT PRIMARY KEY,
+      tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      advertiser_id UUID NOT NULL REFERENCES advertisers(id) ON DELETE CASCADE,
+      data JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE(tenant_id, advertiser_id)
+    );
+  `);
+}
+
+/** 광고주 1곳만 보는 계정(광고주 계정, 광고주 담당 팀원)은 계약·구독에서 '자동화 사용'이 켜져 있어야 합니다.
+ * 대표·관리자·여러 광고주를 담당하는 직원은 항상 쓸 수 있습니다(유니버스 자동화 규칙과 같습니다). */
+async function dailyAutomationAllowed(payload, advertiserId) {
+  if (payload.type === 'owner') return true;
+  if (payload.type !== 'advertiser' && !payload.advertiserScopeId) return true;
+  const r = await pgPool.query('SELECT entitlements FROM advertiser_subscriptions WHERE advertiser_id::text=$1 LIMIT 1', [advertiserId]).catch(() => ({ rows: [] }));
+  return r.rows[0]?.entitlements?.automationEnabled === true;
+}
+const DAILY_PAID_NOTICE = '매일 자동 글은 자동화 기능이라 유료 플랜 가입이 필요해요. 담당 매니저에게 문의해 주세요.';
+
+function normalizeDailyPlanInput(body, current = {}) {
+  const perDay = Math.min(DAILY_MAX_PER_DAY, Math.max(1, Math.round(Number(body.perDay ?? current.perDay ?? 1)) || 1));
+  const hourKst = Math.min(DAILY_HOUR_MAX, Math.max(DAILY_HOUR_MIN, Math.round(Number(body.hourKst ?? current.hourKst ?? 7)) || 7));
+  const length = ['short', 'medium', 'long', 'auto'].includes(body.length) ? body.length : (current.length || 'medium');
+  const customTopics = Array.isArray(body.customTopics)
+    ? [...new Set(body.customTopics.map(t => cleanText(t, 80)).filter(Boolean))].slice(0, 50)
+    : (current.customTopics || []);
+  return {
+    ...current,
+    industry: cleanText(body.industry ?? current.industry ?? '', 60),
+    keyword: cleanText(body.keyword ?? current.keyword ?? '', 60),
+    region: cleanText(body.region ?? current.region ?? '', 30),
+    perDay, hourKst, length, customTopics,
+    enabled: body.enabled === undefined ? Boolean(current.enabled ?? true) : Boolean(body.enabled),
+  };
+}
+
+function dailyAnglesFor(plan, advertiser) {
+  const industryCode = mapIndustryToAutopostCode({ ...advertiser, industry: plan.industry || advertiser.industry });
+  return buildAngles({ ...plan, keyword: plan.keyword || plan.industry || advertiser.industry, advertiserName: advertiser.name, industryCode });
+}
+
+async function dailyPlanView(tenantId, row, advertiser) {
+  const plan = row.data || {};
+  const { date } = kstNow();
+  const angles = advertiser ? dailyAnglesFor(plan, advertiser) : [];
+  const today = await pgPool.query(
+    `SELECT count(*)::int AS n FROM blog_projects WHERE tenant_id=$1 AND data->'dailyPlan'->>'planId'=$2 AND data->'dailyPlan'->>'date'=$3`,
+    [tenantId, row.id, date]).catch(() => ({ rows: [{ n: 0 }] }));
+  return {
+    planId: row.id, advertiserId: row.advertiser_id, advertiserName: advertiser?.name || '',
+    industry: plan.industry || '', keyword: plan.keyword || '', region: plan.region || '',
+    perDay: plan.perDay || 1, hourKst: plan.hourKst || 7, length: plan.length || 'medium',
+    customTopics: plan.customTopics || [], enabled: Boolean(plan.enabled),
+    lastRun: plan.lastRun || null, madeCount: (plan.history || []).length, todayCount: today.rows[0]?.n || 0,
+    totalTopics: angles.length,
+    nextTopics: previewAngles(angles, plan.history || [], plan.round || 1, 5).map(a => ({ label: a.label, keyword: a.keyword })),
+  };
+}
+
+/** 글 한 편을 만듭니다. idempotencyKey가 같으면 다시 불러도 두 번 만들지 않습니다. */
+async function runDailyPost(tenantId, planId, idempotencyKey, dateKey) {
+  const planRes = await pgPool.query('SELECT id, advertiser_id::text AS advertiser_id, data FROM blog_daily_plans WHERE tenant_id=$1 AND id=$2', [tenantId, planId]);
+  const planRow = planRes.rows[0];
+  if (!planRow) return { status: 'failed', message: '설정을 찾을 수 없어요.' };
+  const plan = planRow.data || {};
+  const advertiserId = planRow.advertiser_id;
+
+  const done = await pgPool.query(`SELECT id FROM blog_projects WHERE tenant_id=$1 AND data->'dailyPlan'->>'key'=$2 LIMIT 1`, [tenantId, idempotencyKey]);
+  if (done.rows[0]) return { status: 'skipped', projectId: done.rows[0].id };
+
+  const advRes = await pgPool.query('SELECT id, name, industry, business_reg_no, autopost_pro_industry FROM advertisers WHERE tenant_id=$1 AND id::text=$2', [tenantId, advertiserId]);
+  const advertiser = advRes.rows[0];
+  if (!advertiser) return { status: 'failed', message: '광고주를 찾을 수 없어요.' };
+
+  // 이 키로 이미 주제를 골라 두었으면(지난 시도가 중간에 끊긴 경우) 같은 주제를 씁니다.
+  const angles = dailyAnglesFor(plan, advertiser);
+  const history = Array.isArray(plan.history) ? plan.history : [];
+  let angle = null; let round = plan.round || 1;
+  if (plan.inFlight?.key === idempotencyKey) {
+    angle = angles.find(a => a.key === plan.inFlight.angleKey) || null;
+    if (angle) round = plan.inFlight.round || round;
+  }
+  if (!angle) {
+    const picked = pickNextAngle(angles, history, round);
+    if (!picked) return { status: 'failed', message: '쓸 주제가 없어요. 메인 키워드를 넣어 주세요.' };
+    angle = picked.angle; round = picked.round;
+    await pgPool.query(`UPDATE blog_daily_plans SET data = data || $3::jsonb, updated_at=now() WHERE tenant_id=$1 AND id=$2`,
+      [tenantId, planId, JSON.stringify({ inFlight: { key: idempotencyKey, angleKey: angle.key, round } })]);
+  }
+
+  const reservation = await reserveUsage(tenantId, advertiserId, 'blog', 'generate', idempotencyKey);
+  if (!reservation.reserved) {
+    return { status: 'stopped', message: `이번 달 블로그 생성 한도 때문에 멈췄어요(${reservation.check?.reason || '한도 초과'}).` };
+  }
+
+  const projectId = makeId('blog');
+  const existing = await pgPool.query('SELECT * FROM blog_generation_requests WHERE tenant_id=$1 AND idempotency_key=$2', [tenantId, idempotencyKey]);
+  const reqRow = existing.rows[0];
+  let gen = null;
+  let requestProjectId = projectId;
+  if (reqRow?.status === 'ai_completed' && reqRow.result) {
+    gen = sanitizeDeep(reqRow.result);
+    requestProjectId = reqRow.project_id || projectId;
+    await confirmUsageReservation(reservation.event?.id);
+  } else {
+    if (reqRow?.status === 'completed') { await refundUsageReservation(reservation.event?.id); return { status: 'skipped' }; }
+    const brief = {
+      advertiserId, primaryKeyword: angle.keyword, length: plan.length || 'medium',
+      confirmOverage: false, idempotencyKey,
+    };
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ advertiserId, keyword: angle.keyword, length: brief.length, daily: true })).digest('hex');
+    const lock = await pgPool.query(
+      `INSERT INTO blog_generation_requests (tenant_id, project_id, idempotency_key, status, brief_fingerprint, updated_at)
+       VALUES ($1,$2,$3,'processing',$4,now())
+       ON CONFLICT (idempotency_key) DO UPDATE SET status='processing', project_id=$2, brief_fingerprint=$4, updated_at=now()
+       WHERE blog_generation_requests.status IN ('requested','failed','awaiting_overage') OR (blog_generation_requests.status='processing' AND blog_generation_requests.updated_at < now() - interval '5 minutes')
+       RETURNING idempotency_key`,
+      [tenantId, projectId, idempotencyKey, fingerprint]);
+    if (!lock.rows.length) { await refundUsageReservation(reservation.event?.id); return { status: 'skipped', message: '같은 글을 이미 만드는 중이에요.' }; }
+    try {
+      const notesInfo = await buildBlogNotes(tenantId, advertiserId, buildDailyNotes(angle), []);
+      brief.referenceText = notesInfo.notes;
+      gen = sanitizeDeep(await callBlogGenerationProvider(brief));
+      await pgPool.query(
+        `UPDATE blog_generation_requests SET status='ai_completed', billing=$2, result=$3, provider_draft_id=$4, updated_at=now() WHERE tenant_id=$1 AND idempotency_key=$5`,
+        [tenantId, JSON.stringify(gen.billing || null), JSON.stringify(gen), gen.providerDraftId || null, idempotencyKey]);
+      await confirmUsageReservation(reservation.event?.id);
+    } catch (error) {
+      // 자동 실행은 초과 과금에 절대 동의하지 않습니다. 동의 대기 상태로도 남기지 않고 실패로 둡니다.
+      await pgPool.query(`UPDATE blog_generation_requests SET status='failed', updated_at=now() WHERE tenant_id=$1 AND idempotency_key=$2`, [tenantId, idempotencyKey]).catch(() => {});
+      await refundUsageReservation(reservation.event?.id);
+      if (error?.code === 'overage_confirm_required') {
+        return { status: 'stopped', message: '오토포스트 Pro 기본 제공량을 다 써서 멈췄어요. 초과 과금에는 자동으로 동의하지 않아요.' };
+      }
+      return { status: 'failed', message: `글 생성 실패: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+    }
+  }
+
+  const stamp = new Date().toISOString();
+  const row = {
+    projectId: requestProjectId, advertiserId, advertiserName: advertiser.name || '',
+    industry: plan.industry || advertiser.industry || '', platform: '네이버 블로그', contentType: '정보형 블로그', purpose: '정보 제공',
+    primaryKeyword: angle.keyword, secondaryKeywords: [], region: plan.region || '', targetLength: 1300, tone: '광고주 문체 자동 적용', referenceText: '',
+    options: { style: true, advertiserInfo: true, photos: true, compliance: true, seo: true, medical: false },
+    titleOptions: gen.titles || [], selectedTitle: gen.titles?.[0] || '', blocks: gen.blocks || [], status: 'review',
+    complianceStatus: 'not-reviewed', medicalReview: { required: null, status: 'not-reviewed', reviewNumber: '', reviewedAt: '', locked: false },
+    seoScore: 0, complianceIssues: [], assetIds: [], publishStatus: 'draft', scheduledAt: '', publishedUrl: '',
+    billing: gen.billing || null, providerDraftId: gen.providerDraftId || null, tags: gen.tags || [], tagsText: gen.tagsText || '', metaDescription: gen.metaDescription || '',
+    autopostCompliance: null,
+    dailyPlan: { planId, key: idempotencyKey, date: dateKey, topicKey: angle.key, topicLabel: angle.label, seenAt: null },
+    createdAt: stamp, updatedAt: stamp,
+  };
+  await pgPool.query(`INSERT INTO blog_projects (id, tenant_id, advertiser_id, data) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING`,
+    [row.projectId, tenantId, advertiser.id, JSON.stringify(row)]);
+  await pgPool.query(`UPDATE blog_generation_requests SET status='completed', completed_at=now(), updated_at=now() WHERE tenant_id=$1 AND idempotency_key=$2`, [tenantId, idempotencyKey]);
+  const nextHistory = [...history, { key: angle.key, round, date: dateKey, projectId: row.projectId }].slice(-300);
+  await pgPool.query(`UPDATE blog_daily_plans SET data = (data - 'inFlight') || $3::jsonb, updated_at=now() WHERE tenant_id=$1 AND id=$2`,
+    [tenantId, planId, JSON.stringify({ history: nextHistory, round })]);
+  return { status: 'created', projectId: row.projectId, topic: angle.label };
+}
+
+const dailyRunning = new Set();
+/** 오늘 몫(하루 글 수)을 채웁니다. extraKey를 주면 오늘 몫과 별도로 1편을 더 만듭니다. */
+async function runDailyPlanToday(tenantId, planId, { extraKey = '' } = {}) {
+  if (dailyRunning.has(planId)) return { status: 'busy', message: '이미 글을 만드는 중이에요.' };
+  dailyRunning.add(planId);
+  try {
+    const { date } = kstNow();
+    const r = await pgPool.query('SELECT data FROM blog_daily_plans WHERE tenant_id=$1 AND id=$2', [tenantId, planId]);
+    const plan = r.rows[0]?.data;
+    if (!plan) return { status: 'failed', message: '설정을 찾을 수 없어요.' };
+    const keys = extraKey
+      ? [`daily-${planId}-${date}-x-${crypto.createHash('sha256').update(extraKey).digest('hex').slice(0, 12)}`]
+      : Array.from({ length: plan.perDay || 1 }, (_, i) => `daily-${planId}-${date}-${i}`);
+    const results = [];
+    for (const key of keys) {
+      const out = await runDailyPost(tenantId, planId, key, date).catch(error => ({ status: 'failed', message: error?.message || String(error) }));
+      results.push(out);
+      if (out.status === 'stopped') break;
+    }
+    const created = results.filter(x => x.status === 'created').length;
+    const failed = results.filter(x => x.status === 'failed').length;
+    const stopped = results.find(x => x.status === 'stopped');
+    const countRes = await pgPool.query(
+      `SELECT count(*)::int AS n FROM blog_projects WHERE tenant_id=$1 AND data->'dailyPlan'->>'planId'=$2 AND data->'dailyPlan'->>'date'=$3 AND data->'dailyPlan'->>'key' NOT LIKE '%-x-%'`,
+      [tenantId, planId, date]);
+    const prev = plan.lastRun?.date === date ? plan.lastRun : null;
+    const lastRun = {
+      date, at: new Date().toISOString(), created, failed,
+      complete: (countRes.rows[0]?.n || 0) >= (plan.perDay || 1),
+      stopped: Boolean(stopped) || Boolean(prev?.stopped && !extraKey),
+      attempts: extraKey ? (prev?.attempts || 0) : (prev?.attempts || 0) + 1,
+      message: stopped?.message || results.find(x => x.status === 'failed')?.message || '',
+    };
+    await pgPool.query(`UPDATE blog_daily_plans SET data = data || $3::jsonb, updated_at=now() WHERE tenant_id=$1 AND id=$2`, [tenantId, planId, JSON.stringify({ lastRun })]);
+    console.log(`[매일 자동 글] ${planId} ${date}: 새 글 ${created}편, 실패 ${failed}${stopped ? `, 멈춤: ${stopped.message}` : ''}`);
+    return { status: 'done', created, failed, stopped: Boolean(stopped), message: lastRun.message, results };
+  } finally {
+    dailyRunning.delete(planId);
+  }
+}
+
+/** 매분 확인해서, 준비 시각이 지났는데 오늘 몫을 다 못 만든 설정을 실행합니다.
+ * 서버가 그 시각에 꺼져 있었어도 켜지면 그날 안에 따라잡습니다. 실패하면 1시간 뒤 다시(하루 3번까지). */
+let dailyTickBusy = false;
+async function dailyPlansTick() {
+  if (dailyTickBusy || !pgPool) return;
+  dailyTickBusy = true;
+  try {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId || !blogGenerationConfigured()) return;
+    const { date, hour } = kstNow();
+    const plans = await pgPool.query(`SELECT id, data FROM blog_daily_plans WHERE tenant_id=$1 AND (data->>'enabled')::boolean IS TRUE ORDER BY created_at`, [tenantId]);
+    for (const p of plans.rows) {
+      const plan = p.data || {};
+      if (hour < (plan.hourKst || 7)) continue;
+      const last = plan.lastRun?.date === date ? plan.lastRun : null;
+      if (last) {
+        if (last.complete || last.stopped || (last.attempts || 0) >= DAILY_MAX_ATTEMPTS) continue;
+        if (Date.now() - new Date(last.at).getTime() < 60 * 60 * 1000) continue;
+      }
+      await runDailyPlanToday(tenantId, p.id).catch(error => console.error('[매일 자동 글] 실행 오류:', error?.message || error));
+    }
+  } catch (error) {
+    console.error('[매일 자동 글] 확인 오류:', error?.message || error);
+  } finally {
+    dailyTickBusy = false;
+  }
+}
+if (pgPool) {
+  setInterval(() => { dailyPlansTick(); }, 60_000);
+  console.log(`[매일 자동 글] 스케줄러 시작 - 1분마다 준비 시각이 된 설정을 확인합니다.`);
+}
+
+function dailyPostView(row, advertiserName) {
+  const d = row.data || {};
+  return {
+    projectId: row.id, advertiserId: d.advertiserId, advertiserName: advertiserName || d.advertiserName || '',
+    date: d.dailyPlan?.date || '', topicLabel: d.dailyPlan?.topicLabel || '', seenAt: d.dailyPlan?.seenAt || null,
+    title: d.selectedTitle || '', titleOptions: d.titleOptions || [], blocks: d.blocks || [], tags: d.tags || [], tagsText: d.tagsText || '',
+    keyword: d.primaryKeyword || '', status: d.status || 'review', publishedUrl: d.publishedUrl || '', publishedAt: d.publishedAt || null,
+    createdAt: d.createdAt || '',
+  };
+}
+
 let referenceWorkerStatus = { lastRunAt: null, lastResult: null };
 
 /** 등록된 경쟁 브랜드를 전부 순회하며, 새 광고는 저장하고 기존 광고는 게재 상태를 갱신합니다. */

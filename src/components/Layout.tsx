@@ -1,12 +1,13 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Archive, Bot, CalendarDays, Eye, FileText, FolderOpen, Home, Layers, LayoutGrid,
-  LogOut, Megaphone, PenLine, Search, SlidersHorizontal, Video, type LucideIcon,
+  LogOut, Megaphone, PenLine, Search, SlidersHorizontal, Sunrise, Video, type LucideIcon,
 } from 'lucide-react';
 import { AppSwitcher } from './AppSwitcher';
 import { useAuth } from '../context/AuthContext';
 import { ALL_ADVERTISERS_ID, useAdvertiserContext } from '../context/AdvertiserContext';
+import { blogDailyApi, DAILY_UNSEEN_EVENT } from '../features/blog/blogDailyApi';
 
 type NavItem = {
   to: string;
@@ -16,6 +17,8 @@ type NavItem = {
   matchPrefix?: string;
   /** 내부 운영 메뉴: 광고주 계정에는 숨깁니다. */
   adminOnly?: boolean;
+  /** 새 글 수 배지를 붙일 메뉴 */
+  badge?: 'dailyUnseen';
 };
 
 // 2026-12 메뉴 정리: 17개 → 12개.
@@ -31,6 +34,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   ] },
   { label: '제작', items: [
     { to: '/production/blog', label: '블로그 제작', icon: PenLine },
+    { to: '/production/blog-daily', label: '매일 자동 글', icon: Sunrise, badge: 'dailyUnseen' },
     { to: '/production/ad', label: '광고 제작', icon: Megaphone },
     { to: '/production/video-script', label: '영상 대본', icon: Video },
     { to: '/production/document', label: '문서 작성', icon: FileText },
@@ -65,6 +69,16 @@ export function Layout({ children }: { children: ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  // '매일 자동 글'에 아직 안 본 새 글 수를 표시합니다(5분마다, 화면을 옮길 때, 글을 확인했을 때 다시 셉니다).
+  const [dailyUnseen, setDailyUnseen] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => { blogDailyApi.unseen().then(n => { if (alive) setDailyUnseen(n); }).catch(() => {}); };
+    refresh();
+    const timer = setInterval(refresh, 5 * 60_000);
+    window.addEventListener(DAILY_UNSEEN_EVENT, refresh);
+    return () => { alive = false; clearInterval(timer); window.removeEventListener(DAILY_UNSEEN_EVENT, refresh); };
+  }, [pathname]);
 
   // 광고주 계정은 내부 운영 메뉴(adminOnly)만 빼고 나머지는 모두 표시합니다.
   const navGroups = NAV_GROUPS
@@ -88,6 +102,9 @@ export function Layout({ children }: { children: ReactNode }) {
               >
                 <Icon size={17} strokeWidth={1.9} aria-hidden="true" />
                 <span>{item.label}</span>
+                {item.badge === 'dailyUnseen' && dailyUnseen > 0 && (
+                  <span aria-label={`새 글 ${dailyUnseen}편`} style={{ marginLeft: 'auto', background: '#7c3aed', color: '#fff', borderRadius: 999, fontSize: 11, fontWeight: 700, padding: '1px 7px' }}>{dailyUnseen}</span>
+                )}
               </NavLink>
             );
           })}
