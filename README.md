@@ -74,6 +74,8 @@ npm run dev
 
 - `DATABASE_URL`, `JWT_SECRET`, `HOWTOM_ADMIN_EMAIL`, `HOWTOM_ADMIN_PASSWORD`
 
+- `SESSION_IDLE_MINUTES` (선택, 기본 30): 이 시간 동안 화면을 쓰지 않으면 자동 로그아웃합니다(5분~24시간). 로그아웃 1분 전에 '계속 사용' 안내가 뜨고, 계속 사용 중이어도 처음 로그인한 지 7일이 지나면 다시 로그인합니다. Universe와 같은 값으로 맞추는 것을 권장합니다.
+
 나머지(레퍼런스 커넥터, AI)는 비워두면 해당 기능이 "연동 필요"로 정직하게 표시되고, 나머지 기능은 정상 동작합니다.
 
 ## Railway

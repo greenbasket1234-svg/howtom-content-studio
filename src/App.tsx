@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { useAuth } from './context/AuthContext';
 import { AdvertiserProvider } from './context/AdvertiserContext';
 import { Layout } from './components/Layout';
+import { IdleLogoutWatcher } from './components/IdleLogoutWatcher';
 import { HomePage } from './pages/HomePage';
 import { LoginPage } from './pages/LoginPage';
 import { StubPage } from './pages/stub/StubPage';
@@ -40,7 +41,11 @@ function Stub({ title, phase }: { title: string; phase: string }) {
 }
 
 export default function App() {
+  const { user } = useAuth();
   return (
+    <>
+    {/* 로그인한 동안 화면 조작을 지켜보다가 정해진 시간(기본 30분) 동안 쓰지 않으면 자동 로그아웃합니다. */}
+    {user && <IdleLogoutWatcher />}
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/" element={<RequireAuth><HomePage /></RequireAuth>} />
@@ -69,5 +74,6 @@ export default function App() {
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </>
   );
 }

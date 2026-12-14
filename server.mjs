@@ -19,11 +19,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ctxCanAccessAdvertiser } from './lib/studioHelpers.mjs';
+import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo } from './lib/sessionPolicy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4100);
 const DIST_DIR = path.join(__dirname, 'dist');
 const JWT_SECRET = process.env.JWT_SECRET || '';
+// 미사용 자동 로그아웃 시간(분). Railway 환경변수 SESSION_IDLE_MINUTES로 바꿀 수 있습니다(기본 30분).
+const SESSION_IDLE_SECONDS = resolveIdleSeconds(process.env.SESSION_IDLE_MINUTES);
 
 // ── 로그인 Rate Limit ────────────────────────────────────────────────────────
 // 동일 IP의 과도한 로그인 시도를 차단합니다(brute-force 방어).
@@ -75,6 +78,8 @@ function verifyToken(token) {
   try {
     const payload = JSON.parse(base64urlDecode(body));
     if (typeof payload.exp === 'number' && Date.now() / 1000 > payload.exp) return null;
+    // 미사용 자동 로그아웃: 정책보다 오래 유효한 토큰(예전 7일짜리 포함)은 받지 않습니다.
+    if (!tokenLifetimeAllowed(payload, SESSION_IDLE_SECONDS)) return null;
     return payload;
   } catch {
     return null;
@@ -1879,8 +1884,8 @@ const server = http.createServer(async (req, res) => {
       const password = String(body.password || '');
       // 1) 기존 관리자 단일 계정 로그인(그대로 유지)
       if (ADMIN_EMAIL && ADMIN_PASSWORD && timingSafeStringEqual(email, ADMIN_EMAIL.toLowerCase()) && timingSafeStringEqual(password, ADMIN_PASSWORD)) {
-        const token = signToken({ email, name: ADMIN_NAME, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7 });
-        return sendJson(res, 200, { token, user: { email, name: ADMIN_NAME } });
+        const token = signToken(sessionClaims({ email, name: ADMIN_NAME }, Math.floor(Date.now() / 1000), SESSION_IDLE_SECONDS));
+        return sendJson(res, 200, { token, user: { email, name: ADMIN_NAME }, session: sessionInfo(SESSION_IDLE_SECONDS) });
       }
       // 2) 광고주 포털 계정 로그인 (is_advertiser_account=true)
       const account = await resolveAdvertiserAccount(email);
@@ -1914,8 +1919,8 @@ const server = http.createServer(async (req, res) => {
               return sendJson(res, 403, { error: '콘텐츠 제작소는 CONTENT PRO 구독에서 이용할 수 있습니다.' });
             }
             // sub를 포함해야 resolveAuthContext Case 2(Universe 토큰 흐름)에서 검증됩니다.
-            const token = signToken({ sub: staff.id, email, name: staff.name, isAdvertiserAccount: false, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7 });
-            return sendJson(res, 200, { token, user: { email, name: staff.name } });
+            const token = signToken(sessionClaims({ sub: staff.id, email, name: staff.name, isAdvertiserAccount: false }, Math.floor(Date.now() / 1000), SESSION_IDLE_SECONDS));
+            return sendJson(res, 200, { token, user: { email, name: staff.name }, session: sessionInfo(SESSION_IDLE_SECONDS) });
           }
         }
         console.warn('[Studio 로그인] 광고주 계정 없음:', email);
@@ -1948,8 +1953,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 403, { error: `콘텐츠 제작소는 CONTENT PRO 구독에서 이용할 수 있습니다. 유니버스 관리자 → 광고주 → 계약 구독에서 'CONTENT PRO'로 설정해주세요.` });
       }
       // advertiserIds 전체를 토큰에 담아 여러 브랜드 전환이 가능하도록 합니다.
-      const token = signToken({ email, name: account.name, isAdvertiserAccount: true, advertiserId: bestAdvertiserId, advertiserIds: allAdvertiserIds, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7 });
-      return sendJson(res, 200, { token, user: { email, name: account.name, isAdvertiserAccount: true, advertiserId: bestAdvertiserId, advertiserIds: allAdvertiserIds } });
+      const token = signToken(sessionClaims({ email, name: account.name, isAdvertiserAccount: true, advertiserId: bestAdvertiserId, advertiserIds: allAdvertiserIds }, Math.floor(Date.now() / 1000), SESSION_IDLE_SECONDS));
+      return sendJson(res, 200, { token, user: { email, name: account.name, isAdvertiserAccount: true, advertiserId: bestAdvertiserId, advertiserIds: allAdvertiserIds }, session: sessionInfo(SESSION_IDLE_SECONDS) });
     }
 
     if (pathname.startsWith('/api/')) {
@@ -1968,6 +1973,19 @@ const server = http.createServer(async (req, res) => {
       // 이 값이 없으므로, 실제 소유권 검사는 반드시 ctxCanAccessAdvertiser(payload, id)로
       // 해야 합니다 - advertiserScopeId만 보고 "없으면 통과"로 판단하면 안 됩니다.
       payload.advertiserScopeId = (payload.advertiserIds && payload.advertiserIds.length === 1) ? payload.advertiserIds[0] : undefined;
+
+      // 화면을 실제로 쓰는 동안 브라우저가 1분에 한 번쯤 호출해 로그인을 연장합니다.
+      // 자동 새로고침 요청으로는 연장되지 않고, 사용자가 조작했을 때만 호출됩니다.
+      // 위 resolveAuthContext에서 계정 상태·구독을 이미 다시 확인했으므로, 여기서는
+      // 같은 내용(계정·광고주 범위)으로 시간만 새로 적은 토큰을 내줍니다.
+      if (req.method === 'POST' && pathname === '/api/auth/refresh') {
+        const raw = requireAuth(req);
+        const now = Math.floor(Date.now() / 1000);
+        if (!raw || !canRefreshSession(raw, now)) return sendJson(res, 401, { error: '로그인이 만료되었습니다. 다시 로그인하세요.' });
+        const { iat: _iat, exp: _exp, auth_time: authTime, ...base } = raw;
+        const token = signToken(sessionClaims(base, now, SESSION_IDLE_SECONDS, authTime));
+        return sendJson(res, 200, { token, session: sessionInfo(SESSION_IDLE_SECONDS) });
+      }
 
       if (req.method === 'GET' && pathname === '/api/advertisers') {
         if (!pgPool) return sendJson(res, 200, []);

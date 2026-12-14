@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { IDLE_LOGOUT_REASON, LOGOUT_REASON_KEY } from '../utils/sessionIdle';
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -13,6 +14,8 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // 미사용 자동 로그아웃으로 이 화면에 왔으면 안내를 띄웁니다(로그인에 성공하면 지워집니다).
+  const [idleNotice] = useState(() => { try { return localStorage.getItem(LOGOUT_REASON_KEY) === IDLE_LOGOUT_REASON; } catch { return false; } });
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -43,6 +46,11 @@ export function LoginPage() {
           <div className="cs-login-eyebrow">HOWTOM Studio · 콘텐츠 제작소</div>
           <h1>로그인</h1>
           <p>유니버스와 같은 관리자 계정으로 로그인합니다.</p>
+          {idleNotice && !error && (
+            <div className="cs-error" role="status" style={{ background: 'rgba(59,130,246,.14)', borderColor: 'rgba(147,197,253,.35)', color: '#BFDBFE' }}>
+              한동안 사용하지 않아 자동으로 로그아웃되었습니다. 다시 로그인해 주세요.
+            </div>
+          )}
           {error && <div className="cs-error">{error}</div>}
           <label>이메일<input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@howtom.co.kr" autoComplete="email" required/></label>
           <label>비밀번호<input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="비밀번호" autoComplete="current-password" required/></label>
