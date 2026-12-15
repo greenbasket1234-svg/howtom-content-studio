@@ -4008,7 +4008,7 @@ async function runDailyPlanToday(tenantId, planId, { extraKey = '' } = {}) {
       message: stopped?.message || results.find(x => x.status === 'failed')?.message || '',
     };
     await pgPool.query(`UPDATE blog_daily_plans SET data = data || $3::jsonb, updated_at=now() WHERE tenant_id=$1 AND id=$2`, [tenantId, planId, JSON.stringify({ lastRun })]);
-    console.log(`[매일 자동 글] ${planId} ${date}: 새 글 ${created}편, 실패 ${failed}${stopped ? `, 멈춤: ${stopped.message}` : ''}`);
+    console.log(`[매일 자동 글] ${planId} ${date}${extraKey ? ' (1편 더)' : ''}: 새 글 ${created}편, 실패 ${failed}${stopped ? `, 멈춤: ${stopped.message}` : ''}${!stopped && lastRun.message ? `, 이유: ${lastRun.message.slice(0, 200)}` : ''}`);
     return { status: 'done', created, failed, stopped: Boolean(stopped), message: lastRun.message, results };
   } finally {
     dailyRunning.delete(planId);
@@ -4034,6 +4034,7 @@ async function dailyPlansTick() {
         if (last.complete || last.stopped || (last.attempts || 0) >= DAILY_MAX_ATTEMPTS) continue;
         if (Date.now() - new Date(last.at).getTime() < 60 * 60 * 1000) continue;
       }
+      console.log(`[매일 자동 글] ${p.id} ${date}: 예약 실행 시작${last ? ` (${(last.attempts || 0) + 1}번째 시도)` : ''}`);
       await runDailyPlanToday(tenantId, p.id).catch(error => console.error('[매일 자동 글] 실행 오류:', error?.message || error));
     }
   } catch (error) {

@@ -24,7 +24,7 @@ function lastRunText(p: DailyPlan): string {
   if (!r) return p.enabled ? `매일 오전 ${p.hourKst}시에 처음 만들어요.` : '꺼져 있어요.';
   const when = new Date(r.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   if (r.stopped) return `${when}: ${r.message}`;
-  if (r.failed && !r.complete) return `${when}: ${r.message || '만들지 못했어요.'} 1시간 뒤 다시 시도해요(하루 3번까지).`;
+  if (r.failed && !r.complete) return `${when}: ${r.message || '만들지 못했어요.'}${p.enabled && (r.attempts || 0) < 3 ? ' 1시간 뒤 다시 시도해요(하루 3번까지).' : ''}`;
   return `${when}: 새 글 ${r.created}편을 만들었어요.`;
 }
 function statusChip(post: DailyPost) {
