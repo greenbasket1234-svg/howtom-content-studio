@@ -100,6 +100,39 @@ function makeId(prefix) {
 }
 
 const AD_STATUSES = new Set(['draft','in-progress','review','completed','archived']);
+function normalizeAdSource(value) {
+  if (!value || typeof value !== 'object') return null;
+  const kind = value.kind === 'creative' || value.kind === 'project' ? value.kind : '';
+  if (!kind) return null;
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  return {
+    kind,
+    id: cleanText(value.id || '', 200),
+    channel: cleanText(value.channel || '', 60),
+    name: cleanText(value.name || '', 300),
+    headline: cleanText(value.headline || '', 500),
+    description: cleanText(value.description || '', 1000),
+    body: cleanText(value.body || '', 4000),
+    cta: cleanText(value.cta || '', 120),
+    thumbnailUrl: /^https:\/\//i.test(String(value.thumbnailUrl || '')) ? cleanText(value.thumbnailUrl, 2000) : '',
+    spend: num(value.spend), clicks: num(value.clicks), impressions: num(value.impressions), conversions: num(value.conversions),
+  };
+}
+
+// 유니버스 매체 코드 → 광고 제작 화면의 매체 이름.
+function studioChannelLabel(channel, campaignType, mediaType) {
+  const c = String(channel || '').toLowerCase();
+  const t = String(campaignType || '').toLowerCase();
+  if (c === 'meta' || c === 'facebook' || c === 'instagram') return '메타';
+  if (c.startsWith('naver')) return (t.includes('gfa') || t.includes('display') || c.includes('gfa')) ? '네이버 GFA' : '네이버 검색';
+  if (c === 'google') return (t.includes('video') || t.includes('youtube') || String(mediaType || '').toLowerCase().includes('video')) ? '유튜브' : '구글 검색';
+  if (c === 'youtube') return '유튜브';
+  if (c === 'kakao') return '카카오';
+  if (c === 'daangn' || c === 'karrot') return '당근';
+  if (c === 'tiktok') return '틱톡';
+  return channel || '';
+}
+
 function normalizeAdProject(body = {}, current = null) {
   const stamp = new Date().toISOString();
   const base = current || {};
@@ -152,6 +185,10 @@ function normalizeAdProject(body = {}, current = null) {
     referenceIds: stringList(body.referenceIds, Array.isArray(base.referenceIds) ? base.referenceIds : []).slice(0, 100),
     resultAssetIds: stringList(body.resultAssetIds, Array.isArray(base.resultAssetIds) ? base.resultAssetIds : []).slice(0, 100),
     status: AD_STATUSES.has(statusCandidate) ? statusCandidate : 'draft',
+    // 간편 제작: 어떤 소재/프로젝트를 불러와 다시 만들었는지, 어떤 안을 골랐는지, AI에 한 줄로 뭘 요청했는지.
+    source: normalizeAdSource(body.source !== undefined ? body.source : base.source),
+    selectedVariantId: cleanText(body.selectedVariantId ?? base.selectedVariantId ?? '', 120),
+    aiRequest: cleanText(body.aiRequest ?? base.aiRequest ?? '', 500),
     createdAt: base.createdAt || cleanText(body.createdAt || stamp, 80),
     updatedAt: stamp,
   };
@@ -2048,6 +2085,68 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 201, row);
         }
 
+        // 간편 제작의 "성과 좋은 소재": 유니버스가 모아 둔 매체 소재(같은 DB의 creative_daily_metrics)를
+        // 최근 N일 합계로 묶어, 문구가 있는 것만 성과 순으로 돌려줍니다. 읽기만 합니다.
+        if (req.method === 'GET' && pathname === '/api/ad/sources') {
+          const q = new URL(req.url, 'http://x').searchParams;
+          const advertiserId = cleanText(q.get('advertiserId') || '', 120);
+          if (!advertiserId) return sendJson(res, 400, { error: '광고주를 먼저 선택하세요.' });
+          if (!ctxCanAccessAdvertiser(payload, advertiserId)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
+          const days = Math.min(Math.max(parseInt(q.get('days') || '30', 10) || 30, 7), 90);
+          try {
+            const r = await pgPool.query(`
+              WITH agg AS (
+                SELECT channel, ad_id,
+                       MAX(date) AS last_date,
+                       SUM(impressions)::float AS impressions, SUM(clicks)::float AS clicks, SUM(spend)::float AS spend,
+                       SUM(db_count + purchases)::float AS conversions, SUM(revenue)::float AS revenue
+                FROM creative_daily_metrics
+                WHERE tenant_id=$1 AND advertiser_id::text=$2 AND date >= (CURRENT_DATE - ($3::int))
+                GROUP BY channel, ad_id
+              ),
+              latest AS (
+                SELECT DISTINCT ON (channel, ad_id) channel, ad_id, ad_name, campaign_name, campaign_type, adgroup_name,
+                       title, body, description, cta, thumbnail_url, media_type
+                FROM creative_daily_metrics
+                WHERE tenant_id=$1 AND advertiser_id::text=$2 AND date >= (CURRENT_DATE - ($3::int))
+                  AND (COALESCE(title,'') <> '' OR COALESCE(body,'') <> '' OR COALESCE(description,'') <> '')
+                ORDER BY channel, ad_id, date DESC
+              )
+              SELECT l.*, a.impressions, a.clicks, a.spend, a.conversions, a.revenue, a.last_date
+              FROM latest l JOIN agg a USING (channel, ad_id)
+              WHERE a.spend > 0 OR a.clicks > 0
+            `, [tenantId, advertiserId, days]);
+            const rows = r.rows.map(x => {
+              const spend = Number(x.spend) || 0, clicks = Number(x.clicks) || 0, impressions = Number(x.impressions) || 0, conversions = Number(x.conversions) || 0;
+              return {
+                id: `${x.channel}:${x.ad_id}`,
+                channel: studioChannelLabel(x.channel, x.campaign_type, x.media_type),
+                rawChannel: x.channel,
+                name: x.ad_name || x.title || x.ad_id,
+                campaignName: x.campaign_name || '',
+                headline: x.title || '', body: x.body || '', description: x.description || '', cta: x.cta || '',
+                thumbnailUrl: /^https:\/\//i.test(x.thumbnail_url || '') ? x.thumbnail_url : '',
+                mediaType: x.media_type || '',
+                spend, clicks, impressions, conversions, revenue: Number(x.revenue) || 0,
+                cpa: conversions > 0 ? spend / conversions : null,
+                ctr: impressions > 0 ? clicks / impressions : null,
+              };
+            });
+            // 전환이 있는 소재는 CPA 낮은 순, 전환이 없는 소재는 그 뒤에 CTR 높은 순.
+            rows.sort((a, b) => {
+              if (a.cpa !== null && b.cpa !== null) return a.cpa - b.cpa;
+              if (a.cpa !== null) return -1;
+              if (b.cpa !== null) return 1;
+              return (b.ctr || 0) - (a.ctr || 0);
+            });
+            return sendJson(res, 200, { days, items: rows.slice(0, 30) });
+          } catch (err) {
+            // 유니버스 소재 테이블이 없거나 컬럼이 다른 환경에서도 화면은 계속 쓸 수 있게 빈 목록으로 돌려줍니다.
+            console.warn('[광고 제작] 성과 소재를 불러오지 못했습니다:', err?.message || err);
+            return sendJson(res, 200, { days, items: [], unavailable: true });
+          }
+        }
+
         if (req.method === 'POST' && pathname === '/api/ad/generate') {
           if (!aiInsightsConfigured()) return sendJson(res, 400, { error: `AI 광고 제작이 아직 연결되지 않았습니다(${AI_INSIGHTS_PROVIDER === 'openai' ? 'AI_INSIGHTS_API_KEY' : 'ANTHROPIC_API_KEY'} 미설정).`, configured: false });
           const body = await readJson(req);
@@ -2066,15 +2165,31 @@ const server = http.createServer(async (req, res) => {
           const brief = {
             advertiserName: cleanText(body.advertiserName || '', 120), channel: cleanText(body.channel || '', 60), objective: cleanText(body.objective || '', 60),
             target: cleanText(body.target || '', 200), keyBenefit: cleanText(body.keyBenefit || '', 300), hookType: cleanText(body.hookType || '', 60),
+            price: cleanText(body.price || '', 300), mandatoryText: cleanText(body.mandatoryText || '', 1000), prohibitedText: cleanText(body.prohibitedText || '', 1000),
           };
+          // 간편 제작: 불러온 원본 광고 문구와 마케터의 한 줄 요청.
+          const sourceRaw = body.source && typeof body.source === 'object' ? body.source : null;
+          const source = sourceRaw ? {
+            headline: cleanText(sourceRaw.headline || '', 500), description: cleanText(sourceRaw.description || '', 1000),
+            body: cleanText(sourceRaw.body || '', 4000), cta: cleanText(sourceRaw.cta || '', 120),
+          } : null;
+          const hasSource = !!(source && (source.headline || source.body || source.description));
+          const request = cleanText(body.request || '', 500);
           const systemPrompt = [
             '당신은 광고 소재 기획을 돕는 카피라이터입니다.',
-            '1) 제공된 브리프 정보만 근거로 쓰고, 없는 제품 정보를 지어내지 않는다.',
-            '2) 과장·의료광고성 표현, 확정적 효과 보장 문구는 쓰지 않는다.',
+            '1) 제공된 브리프와 원본 광고 문구만 근거로 쓰고, 없는 제품 정보·가격·혜택을 지어내지 않는다.',
+            '2) 과장·의료광고성 표현, 확정적 효과 보장 문구는 쓰지 않는다. 금지 문구는 쓰지 않고, 필수 문구는 반드시 넣는다.',
             '3) 반드시 JSON으로만 응답한다. 형식: {"hooks":["...","...","..."],"copyVariants":[{"label":"","angle":"","headline":"","description":"","body":"","cta":""}]}',
-            '4) hooks는 3개, copyVariants는 3개 작성한다.',
-          ].join('\n');
-          const userPrompt = `아래 브리프로 광고 후킹 문구와 카피 시안을 작성하세요.\n${JSON.stringify(brief)}`;
+            '4) hooks는 3개, copyVariants는 3개 작성한다. 3안은 서로 다른 각도로 쓴다.',
+            hasSource ? '5) 원본 광고의 핵심 혜택과 사실은 유지하고, 표현·첫 문장·구성을 새롭게 바꿔 다시 쓴다. 원본을 그대로 베끼지 않는다.' : '',
+            request ? '6) 마케터의 요청을 가장 우선해서 반영한다.' : '',
+          ].filter(Boolean).join('\n');
+          const userPrompt = [
+            `브리프: ${JSON.stringify(brief)}`,
+            hasSource ? `원본 광고: ${JSON.stringify(source)}` : '',
+            request ? `마케터 요청: ${request}` : '',
+            hasSource ? '위 원본 광고를 바탕으로 새 광고 후킹 문구와 카피 3안을 다시 써 주세요.' : '위 브리프로 광고 후킹 문구와 카피 3안을 작성하세요.',
+          ].filter(Boolean).join('\n');
           try {
             const parsed = await callContentAiJson(systemPrompt, userPrompt);
             const resultPayload = { hooks: parsed.hooks || [], copyVariants: parsed.copyVariants || [] };
