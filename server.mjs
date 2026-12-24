@@ -19,6 +19,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ctxCanAccessAdvertiser } from './lib/studioHelpers.mjs';
+import { importContentInbox } from './lib/contentInbox.mjs';
 import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo } from './lib/sessionPolicy.mjs';
 import { flightDaysFrom, parseAdLibraryLink } from './lib/adLibraryLink.mjs';
 import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
@@ -4349,6 +4350,20 @@ function scheduleReferenceWorker() {
   console.log(`[레퍼런스 수집 Worker] 스케줄러 시작 - 매일 한국시간 ${REFERENCE_WORKER_HOURS_KST.join(', ')}시에 자동 실행됩니다.`);
 }
 if (pgPool) scheduleReferenceWorker();
+
+// 저장소 content/blog 폴더의 글을 제작물 보관함에 저장합니다(글마다 한 번만).
+async function runContentInbox() {
+  const tenantId = await getCurrentTenantId();
+  if (!tenantId) return;
+  // 표가 아직 없는 첫 실행에서도 순서가 어긋나지 않게 먼저 확인합니다.
+  await ensureBlogTables();
+  await ensureAssetTables();
+  await importContentInbox({
+    pool: pgPool, tenantId, rootDir: path.join(__dirname, 'content', 'blog'),
+    storeImage: (tenant, id, file) => storeUploadedImage({ headers: { host: 'studio.howtom.co.kr' } }, tenant, id, file),
+  });
+}
+if (pgPool) runContentInbox().catch(error => console.error('[콘텐츠 우편함] 실행 실패:', error?.message || error));
 
 server.listen(PORT, '0.0.0.0', () => console.log(`[HOWTOM Content Studio] listening on :${PORT}`));
 process.on('SIGTERM', async () => { try { await pgPool?.end(); } catch {} server.close(() => process.exit(0)); });
