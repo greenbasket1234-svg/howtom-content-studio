@@ -1,9 +1,9 @@
 import DOMPurify from 'dompurify';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, Archive, CalendarDays, Check, ChevronLeft, ClipboardCopy, ExternalLink, FileDown, FileText,
-  Image as ImageIcon, Link2, Lock, Plus, RefreshCw, Save, Search, Settings2, ShieldCheck, Sparkles, Trash2, Unlock, Wand2
+  Image as ImageIcon, Link2, Lock, MoreHorizontal, Plus, RefreshCw, Save, Search, Settings2, ShieldCheck, Sparkles, Trash2, Unlock, Wand2
 } from 'lucide-react';
 import { PageHeader } from '../../components/PageHeader';
 import { useAdvertisers } from '../../hooks/useAdvertisers';
@@ -173,6 +173,12 @@ export function BlogProductionPage(){
   const [styleOpen,setStyleOpen]=useState(false);
   const [assetOpen,setAssetOpen]=useState(false);
   const [refDocsOpen,setRefDocsOpen]=useState(false);
+  const moreRef=useRef<HTMLDetailsElement>(null);
+  useEffect(()=>{
+    // 바깥을 누르면 "더보기"를 닫습니다. 아이폰 사파리는 버튼에 포커스를 주지 않아 blur로는 처리할 수 없습니다.
+    const close=(e:PointerEvent)=>{const box=moreRef.current;if(box?.open&&!box.contains(e.target as Node))box.open=false;};
+    document.addEventListener('pointerdown',close);return()=>document.removeEventListener('pointerdown',close);
+  },[]);
   const [toast,setToast]=useState<{message:string;tone:'ok'|'error'}|null>(null);
   const [saving,setSaving]=useState(false);
   useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(null),toast.tone==='ok'?2200:4500);return()=>clearTimeout(t);},[toast]);
@@ -333,7 +339,7 @@ export function BlogProductionPage(){
       const result=await blogApi.generate({...project,engine:'own',idempotencyKey:`${project.projectId}-own-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,length:lengthChoice});
       setProject({...project,titleOptions:result.titles,selectedTitle:result.titles[0]||'',blocks:result.blocks,status:'writing',billing:null,providerDraftId:null,tags:result.tags||[],metaDescription:result.metaDescription||'',autopostCompliance:null,drafts:result.drafts??project.drafts,activeDraft:'own'});
       setPhotoWarnings([]);setStyleWarnings([]);setTagsText(result.tagsText||'');setAutopostCompliance(null);
-      setNotice(result.saveWarning?'초안은 만들었지만 저장하지 못했습니다. 오른쪽 위 "서버 저장"을 눌러 주세요.':result.drafts?.autopost?'자체 AI가 초안을 만들었습니다. "두 글 비교"에서 오토포스트 글과 나란히 볼 수 있습니다.':'자체 AI가 초안을 만들었습니다.');
+      setNotice(result.saveWarning?'초안은 만들었지만 저장하지 못했습니다. "저장"을 눌러 주세요.':result.drafts?.autopost?'자체 AI가 초안을 만들었습니다. "두 글 비교"에서 오토포스트 글과 나란히 볼 수 있습니다.':'자체 AI가 초안을 만들었습니다.');
     }catch(e){setNotice(e instanceof Error?e.message:'자체 AI 초안 생성에 실패했습니다.');}
     finally{setGeneratingOwn(false);}
   };
@@ -350,6 +356,14 @@ export function BlogProductionPage(){
     if(!ok)return;
     setAutopostCompliance(null);setPhotoWarnings([]);setStyleWarnings([]);setTagsText(picked.tags.map(t=>`#${t.replace(/^#/,'')}`).join(' '));
     setCompareOpen(false);showToast(`${DRAFT_LABEL[engine]} 글로 바꿨어요.`);
+  };
+  const testAutopost=async()=>{
+    showToast('오토포스트 연결을 확인하는 중이에요.');
+    try{
+      const r=await blogApi.testAutopostProConnection();
+      if(r.connected)showToast('오토포스트에 정상으로 연결돼 있어요.');
+      else setNotice(`오토포스트에 연결하지 못했습니다. ${r.reason}`);
+    }catch(e){setNotice(e instanceof Error?e.message:'오토포스트 연결을 확인하지 못했습니다.');}
   };
   const runAutopostCompliance=async()=>{
     if(!project)return;
@@ -398,8 +412,26 @@ export function BlogProductionPage(){
   const overrideLooksStale=Boolean(currentAdvertiser?.autopost_pro_industry)&&!industryTextToAutopostCode(currentAdvertiser!.autopost_pro_industry!,autopostIndustries);
   const autopostIndustrySupported=aiStatus?.provider!=='autopost-pro'||AUTOPOST_SUPPORTED.includes(advertiserAutopostCode);
   const autopostMissingBizNo=aiStatus?.provider==='autopost-pro'&&!currentAdvertiser?.business_reg_no;
+  // 자체 AI가 있으면 긴 경고 대신 오토포스트 버튼이 꺼진 이유만 한 줄로 보여줍니다.
+  const autopostBlockedReason=!aiStatus?.ownAi||aiStatus.provider!=='autopost-pro'?''
+    :!autopostIndustrySupported?'오토포스트는 이 광고주의 업종을 지원하지 않습니다. 자체 AI를 이용하세요.'
+    :autopostMissingBizNo?'오토포스트를 쓰려면 유니버스에 사업자등록번호를 입력하세요.':'';
   return <div className="blog26-page">
-    <PageHeader title="블로그 제작" description="광고주 정보·문체·자산·SEO·업종별 규정 검수를 한 워크스페이스에서 관리합니다." action={<div className="blog26-head-actions"><button className="btn secondary" onClick={()=>setParams({})}><ChevronLeft size={15}/> 목록</button><div className="blog26-btn-group" role="group" aria-label="내보내기"><button className="btn secondary" onClick={()=>exportFile('txt')} title="TXT로 내보내기"><FileDown size={15}/> TXT</button><button className="btn secondary" onClick={()=>exportFile('html')} title="HTML로 내보내기">HTML</button></div><button className="btn secondary" onClick={()=>setIntegrationOpen(true)}><Link2 size={15}/> 외부 연동</button>{integration&&<button className="btn secondary" onClick={()=>void sendExternal()}><ExternalLink size={15}/> 외부 업체로 보내기</button>}<button className="btn primary" onClick={()=>void save()} disabled={saving}><Save size={15}/> {saving?'저장 중...':'서버 저장'}</button></div>}/>
+    <PageHeader title="블로그 제작" action={<div className="blog26-head-actions">
+      <button className="btn secondary" onClick={()=>setParams({})}><ChevronLeft size={15}/> 목록</button>
+      <details className="blog26-more" ref={moreRef} onKeyDown={e=>{if(e.key==='Escape')e.currentTarget.open=false;}}>
+        <summary className="btn secondary" aria-label="더보기"><MoreHorizontal size={16}/> 더보기</summary>
+        <div className="blog26-more-menu" onClick={e=>{const box=e.currentTarget.closest('details');if(box)box.open=false;}}>
+          <button type="button" onClick={()=>exportFile('txt')}><FileDown size={15}/> TXT로 내려받기</button>
+          <button type="button" onClick={()=>exportFile('html')}><FileDown size={15}/> HTML로 내려받기</button>
+          <button type="button" onClick={()=>setStyleOpen(true)}><Wand2 size={15}/> 광고주 문체 설정</button>
+          <button type="button" onClick={()=>setIntegrationOpen(true)}><Link2 size={15}/> 외부 연동 설정</button>
+          {integration&&<button type="button" onClick={()=>void sendExternal()}><ExternalLink size={15}/> 외부 업체로 보내기</button>}
+          {aiStatus?.provider==='autopost-pro'&&<button type="button" onClick={()=>void testAutopost()}><RefreshCw size={15}/> 오토포스트 연결 확인</button>}
+        </div>
+      </details>
+      <button className="btn primary" onClick={()=>void save()} disabled={saving}><Save size={15}/> {saving?'저장 중...':'저장'}</button>
+    </div>}/>
     <AutopostProStatusBanner aiStatus={aiStatus}/>
     {notice&&<div className="blog26-notice">{notice}<button onClick={()=>setNotice('')}>×</button></div>}
     {photoWarnings.length>0&&<div style={{background:'#fffbeb',border:'1px solid #fcd34d',borderRadius:8,padding:'10px 14px',margin:'8px 0',fontSize:12}}>
@@ -433,22 +465,8 @@ export function BlogProductionPage(){
     {project.medicalReview.locked&&<div className="blog26-lockbar"><Lock size={16}/><b>심의 완료 문안 잠금</b><span>제목과 본문이 잠겨 있습니다. 수정하려면 재검토 상태로 전환하세요.</span><button className="btn secondary" onClick={()=>void unlock()}><Unlock size={14}/> 재검토로 전환</button></div>}
     <div className="blog26-workspace">
       <aside className="blog26-setup card">
-        <div className="blog26-panel-title"><div><small>STEP 1</small><h3>제작 설정</h3></div><button className="icon-btn" onClick={()=>setStyleOpen(true)} title="문체 설정"><Wand2 size={16}/></button></div>
-        <label>광고주<select value={project.advertiserId} disabled><option>{project.advertiserName}</option></select></label>
-        <label>플랫폼<select value={project.platform} onChange={e=>patchLocal({platform:e.target.value})} disabled={project.medicalReview.locked}><option>네이버 블로그</option><option>자사 블로그</option><option>기타</option></select></label>
-        <label>업종<select value={project.industry} onChange={e=>patchLocal({industry:e.target.value,options:{...project.options,medical:isMedicalIndustry(e.target.value)}})} disabled={project.medicalReview.locked}>{/* 일반(비오토포스트) 업종 — 항상 표시 */}
-              {GENERAL_INDUSTRIES.map(x=><option key={x}>{x}</option>)}
-              {/* 오토포스트 업종: API 로드 시 API 목록만, 미로드 시 fallback */}
-              {(autopostIndustries.length>0 ? autopostIndustries : AUTOPOST_INDUSTRIES_FALLBACK.map(x=>({code:x,label:x}))).map(i=><option key={i.code} value={i.label}>{i.label}</option>)}</select></label>
-        <label>콘텐츠 유형<select value={project.contentType} onChange={e=>patchLocal({contentType:e.target.value})} disabled={project.medicalReview.locked}>{['정보형 블로그','검색 유입형','상담 유도형','브랜드형','FAQ형'].map(x=><option key={x}>{x}</option>)}</select></label>
+        <div className="blog26-panel-title"><div><h3>제작 설정</h3><small>{project.advertiserName}</small></div></div>
         <label>메인 키워드<input value={project.primaryKeyword} onChange={e=>patchLocal({primaryKeyword:e.target.value})} placeholder="핵심 키워드" disabled={project.medicalReview.locked}/></label>
-        <label>서브 키워드{aiStatus?.provider==='autopost-pro'&&<small className="blog26-field-note"> · 오토포스트 Pro에는 전달되지 않는 HOWTOM 내부 참고용입니다</small>}<input value={project.secondaryKeywords.join(', ')} onChange={e=>patchLocal({secondaryKeywords:split(e.target.value)})} placeholder="쉼표로 구분" disabled={project.medicalReview.locked}/></label>
-        <label>지역{aiStatus?.provider==='autopost-pro'&&<small className="blog26-field-note"> · 내부 참고용</small>}<input value={project.region} onChange={e=>patchLocal({region:e.target.value})} placeholder="선택 사항" disabled={project.medicalReview.locked}/></label>
-        <div className="blog26-label">글 목적</div><div className="blog26-choice-row">{['정보 제공','검색 유입','상담 유도'].map(x=><button type="button" key={x} className={project.purpose===x?'active':''} onClick={()=>patchLocal({purpose:x})} disabled={project.medicalReview.locked}>{x}</button>)}</div>
-        <label>목표 길이(오토포스트 Pro 기준)<select value={lengthChoice} onChange={e=>{const v=e.target.value as typeof lengthChoice;setLengthChoice(v);const opt=LENGTH_OPTIONS.find(o=>o.value===v);if(opt&&opt.targetLength)patchLocal({targetLength:opt.targetLength})}} disabled={project.medicalReview.locked}>{LENGTH_OPTIONS.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></label>
-        {aiStatus?.provider==='autopost-pro'&&<label>본문 이미지 자리 수<input type="number" min={0} max={8} value={numImages} onChange={e=>setNumImages(Math.max(0,Math.min(8,Number(e.target.value)||0)))} disabled={project.medicalReview.locked}/></label>}
-        <label>발행 예정일<input type="date" value={project.scheduledAt?.slice(0,10)||''} onChange={e=>patchLocal({scheduledAt:e.target.value})}/></label>
-        <label>톤앤매너{aiStatus?.provider==='autopost-pro'&&<small className="blog26-field-note"> · 내부 참고용</small>}<select value={project.tone} onChange={e=>patchLocal({tone:e.target.value})} disabled={project.medicalReview.locked}><option>광고주 문체 자동 적용</option><option>친절한 전문가형</option><option>정보 중심형</option><option>부드러운 상담형</option><option>간결한 실무형</option></select></label>
         <label>
           <span style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
             <span>참고자료</span>
@@ -459,12 +477,41 @@ export function BlogProductionPage(){
           <textarea rows={4} value={project.referenceText} onChange={e=>patchLocal({referenceText:e.target.value.slice(0,1000)})} placeholder="광고주가 제공한 핵심 정보나 반드시 반영할 내용을 입력하세요. (최대 1,000자)" disabled={project.medicalReview.locked}/>
           <button type="button" className="btn secondary mini" style={{alignSelf:'flex-start',marginTop:6}} onClick={e=>{e.preventDefault();setRefDocsOpen(true);}} disabled={project.medicalReview.locked}><FileText size={13}/> 자산 문서 불러오기</button>
         </label>
+        <label>글 길이<select value={lengthChoice} onChange={e=>{const v=e.target.value as typeof lengthChoice;setLengthChoice(v);const opt=LENGTH_OPTIONS.find(o=>o.value===v);if(opt&&opt.targetLength)patchLocal({targetLength:opt.targetLength})}} disabled={project.medicalReview.locked}>{LENGTH_OPTIONS.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></label>
+        <details className="blog26-advanced">
+          <summary><b>상세 설정</b><small>{[project.platform,project.industry,project.region].filter(Boolean).join(' · ')}</small></summary>
+        <label>플랫폼<select value={project.platform} onChange={e=>patchLocal({platform:e.target.value})} disabled={project.medicalReview.locked}><option>네이버 블로그</option><option>자사 블로그</option><option>기타</option></select></label>
+        <label>업종<select value={project.industry} onChange={e=>patchLocal({industry:e.target.value,options:{...project.options,medical:isMedicalIndustry(e.target.value)}})} disabled={project.medicalReview.locked}>{/* 일반(비오토포스트) 업종 — 항상 표시 */}
+              {GENERAL_INDUSTRIES.map(x=><option key={x}>{x}</option>)}
+              {/* 오토포스트 업종: API 로드 시 API 목록만, 미로드 시 fallback */}
+              {(autopostIndustries.length>0 ? autopostIndustries : AUTOPOST_INDUSTRIES_FALLBACK.map(x=>({code:x,label:x}))).map(i=><option key={i.code} value={i.label}>{i.label}</option>)}</select></label>
+        <label>콘텐츠 유형<select value={project.contentType} onChange={e=>patchLocal({contentType:e.target.value})} disabled={project.medicalReview.locked}>{['정보형 블로그','검색 유입형','상담 유도형','브랜드형','FAQ형'].map(x=><option key={x}>{x}</option>)}</select></label>
+        <label>서브 키워드{aiStatus?.provider==='autopost-pro'&&<small className="blog26-field-note"> · 오토포스트 Pro에는 전달되지 않는 HOWTOM 내부 참고용입니다</small>}<input value={project.secondaryKeywords.join(', ')} onChange={e=>patchLocal({secondaryKeywords:split(e.target.value)})} placeholder="쉼표로 구분" disabled={project.medicalReview.locked}/></label>
+        <label>지역{aiStatus?.provider==='autopost-pro'&&<small className="blog26-field-note"> · 내부 참고용</small>}<input value={project.region} onChange={e=>patchLocal({region:e.target.value})} placeholder="선택 사항" disabled={project.medicalReview.locked}/></label>
+        <div className="blog26-label">글 목적</div><div className="blog26-choice-row">{['정보 제공','검색 유입','상담 유도'].map(x=><button type="button" key={x} className={project.purpose===x?'active':''} onClick={()=>patchLocal({purpose:x})} disabled={project.medicalReview.locked}>{x}</button>)}</div>
+        {aiStatus?.provider==='autopost-pro'&&<label>본문 이미지 자리 수<input type="number" min={0} max={8} value={numImages} onChange={e=>setNumImages(Math.max(0,Math.min(8,Number(e.target.value)||0)))} disabled={project.medicalReview.locked}/></label>}
+        <label>발행 예정일<input type="date" value={project.scheduledAt?.slice(0,10)||''} onChange={e=>patchLocal({scheduledAt:e.target.value})}/></label>
+        <label>톤앤매너{aiStatus?.provider==='autopost-pro'&&<small className="blog26-field-note"> · 내부 참고용</small>}<select value={project.tone} onChange={e=>patchLocal({tone:e.target.value})} disabled={project.medicalReview.locked}><option>광고주 문체 자동 적용</option><option>친절한 전문가형</option><option>정보 중심형</option><option>부드러운 상담형</option><option>간결한 실무형</option></select></label>
         <div className="blog26-options">
           <label><input type="checkbox" checked={project.options.style} onChange={e=>patchLocal({options:{...project.options,style:e.target.checked}})}/> 기존 문체 반영</label>
           <label><input type="checkbox" checked={project.options.advertiserInfo} onChange={e=>patchLocal({options:{...project.options,advertiserInfo:e.target.checked}})}/> 광고주 정보 반영</label>
           <label><input type="checkbox" checked={project.options.photos} onChange={e=>patchLocal({options:{...project.options,photos:e.target.checked}})}/> 사진 추천 포함</label>
           <label><input type="checkbox" checked={project.options.compliance} onChange={e=>patchLocal({options:{...project.options,compliance:e.target.checked}})}/> 업종별 규정 검수{aiStatus?.provider==='autopost-pro'?' (오토포스트 Pro 실제 검수)':' (HOWTOM 사전점검만, 오토포스트 미연결)'}</label>
-          {project.options.compliance&&aiStatus?.provider==='autopost-pro'&&<button type="button" className="btn secondary mini" style={{marginLeft:22,marginTop:-6}} onClick={()=>void runAutopostCompliance()} disabled={complianceChecking||!project.blocks.length}>{complianceChecking?'검수 중...':'오토포스트 규정검수 실행'}</button>}
+          <label><input type="checkbox" checked={project.options.seo} onChange={e=>patchLocal({options:{...project.options,seo:e.target.checked}})}/> SEO 사전점검</label>
+          {medical&&<label className="medical"><input type="checkbox" checked={project.options.medical} onChange={e=>patchLocal({options:{...project.options,medical:e.target.checked}})}/> 의료광고 사전점검</label>}
+        </div>
+        </details>
+        {!aiStatus?.ownAi&&!autopostIndustrySupported&&<div className="blog26-usage-warn" style={{marginBottom:8}}>{!currentAdvertiser?'광고주 정보를 불러오지 못해 업종을 확인할 수 없습니다. 새로고침 후 다시 시도하세요. ':!currentAdvertiser.industry&&!currentAdvertiser.autopost_pro_industry?'이 광고주의 업종이 비어 있습니다. HOWTOM Universe 광고주 정보에서 업종을 입력하세요. ':`이 광고주의 업종("${currentAdvertiser.industry||currentAdvertiser.autopost_pro_industry}")은 오토포스트 Pro 지원 업종에 해당하지 않습니다. `}(지원: {autopostIndustries.length>0?autopostIndustries.map(i=>i.label).join('·'):'병원·세무·학원·동물병원·이사·식당·쇼핑몰·렌터카'})</div>}
+        {!aiStatus?.ownAi&&autopostIndustrySupported&&autopostMissingBizNo&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이 광고주는 사업자등록번호가 등록되어 있지 않습니다. HOWTOM Universe의 광고주 정보에서 먼저 입력하세요.</div>}
+        {aiStatus?.provider==='autopost-pro'&&overrideLooksStale&&<div className="blog26-usage-warn" style={{marginBottom:8}}>⚠ 이 광고주의 "오토포스트 Pro 업종 코드"에 <b>"{currentAdvertiser?.autopost_pro_industry}"</b>가 들어있어 실제 업종({currentAdvertiser?.industry})과 다르게 이 값이 우선 적용됩니다. medical/tax/academy/vet/restaurant/shop/moving 중 하나가 아니라면 업종을 바꾸신 뒤 남은 예전 값일 수 있으니, HOWTOM Universe에서 이 필드를 비워두거나 올바른 코드로 수정하세요.</div>}
+        {retryReason==='save_failed'&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이전 생성이 완료됐지만 저장에 실패했습니다(이미 과금됐을 수 있음). 아래 버튼은 재생성하지 않고 저장만 다시 시도합니다. 이미 방금 저장에 성공했다면(화면이 갱신 안 됐을 수 있음) <button type="button" className="btn secondary mini" onClick={()=>void reload()}>새로고침</button>으로 최신 상태를 다시 불러오거나, 이 시도를 포기하고 <button type="button" className="btn secondary mini" onClick={()=>{if(confirm('이 생성 시도를 포기하고 새로 만드시겠어요? 방금 그 초안이 이미 저장됐다면 그대로 남고, 새로 누르면 새로운 생성 1건으로 별도 처리됩니다.')){setPendingIdempotencyKey(null);setRetryReason(null);}}}>취소하고 새로 만들기</button>를 누르세요.</div>}
+        {retryReason==='request_uncertain'&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이전 요청이 네트워크 오류 등으로 결과를 확인하지 못했습니다(생성됐는지 불확실). 아래 버튼을 다시 누르면 같은 시도로 안전하게 재시도합니다(중복 과금되지 않습니다). <button type="button" className="btn secondary mini" onClick={()=>{if(confirm('이 시도를 포기하고 완전히 새로 시작하시겠어요?')){setPendingIdempotencyKey(null);setRetryReason(null);}}}>취소하고 새로 만들기</button></div>}
+        <button className="btn primary wide" onClick={()=>void generate()} disabled={project.medicalReview.locked||!aiStatus?.configured||generating||generatingOwn||!autopostIndustrySupported||autopostMissingBizNo}>{generating?<>{retryReason==='save_failed'?'저장 재시도 중...':retryReason==='request_uncertain'?'재시도 중...':'생성 중... (잠시만요)'}</>:retryReason==='save_failed'?<><Save size={16}/> 저장만 다시 시도</>:retryReason==='request_uncertain'?<><Sparkles size={16}/> 다시 시도</>:<><Sparkles size={16}/> {aiStatus?.ownAi&&aiStatus.provider==='autopost-pro'?'오토포스트로 초안 만들기':'초안 만들기'}</>}</button>
+        {autopostBlockedReason?<small className="blog26-help">{autopostBlockedReason}</small>:!aiStatus?.configured&&!aiStatus?.ownAi&&<small className="blog26-help">AI가 연결되기 전에는 직접 작성해 저장할 수 있습니다.</small>}
+        {aiStatus?.ownAi&&<>
+          <button className={`btn wide ${aiStatus.configured?'secondary':'primary'}`} style={{marginTop:10}} onClick={()=>void generateOwn()} disabled={project.medicalReview.locked||generating||generatingOwn}><Sparkles size={16}/> {generatingOwn?'자체 AI가 쓰는 중... (1~2분)':'자체 AI로 초안 만들기'}</button>
+        </>}
+        {project.options.compliance&&project.blocks.length>0&&aiStatus?.provider==='autopost-pro'&&<button type="button" className="btn secondary wide" style={{marginTop:10}} onClick={()=>void runAutopostCompliance()} disabled={complianceChecking}>{complianceChecking?'검수 중...':'업종 규정 검수'}</button>}
           {autopostCompliance&&(()=>{
             // 본문이 바뀌면 서버 PATCH 핸들러 및 patchLocal이 autopostCompliance를 null로
             // 리셋하므로 별도 hash 비교 없이도 항상 최신 결과만 표시됩니다(Task 9).
@@ -473,20 +520,6 @@ export function BlogProductionPage(){
               {autopostCompliance.issues.map((i,idx)=><div key={idx} className="blog26-compliance-issue"><b>{i.label}</b><span>{i.guide}</span><small>{i.law}</small></div>)}
             </div>;
           })()}
-          <label><input type="checkbox" checked={project.options.seo} onChange={e=>patchLocal({options:{...project.options,seo:e.target.checked}})}/> SEO 사전점검</label>
-          {medical&&<label className="medical"><input type="checkbox" checked={project.options.medical} onChange={e=>patchLocal({options:{...project.options,medical:e.target.checked}})}/> 의료광고 사전점검</label>}
-        </div>
-        {!autopostIndustrySupported&&<div className="blog26-usage-warn" style={{marginBottom:8}}>{!currentAdvertiser?'광고주 정보를 불러오지 못해 업종을 확인할 수 없습니다. 새로고침 후 다시 시도하세요. ':!currentAdvertiser.industry&&!currentAdvertiser.autopost_pro_industry?'이 광고주의 업종이 비어 있습니다. HOWTOM Universe 광고주 정보에서 업종을 입력하세요. ':`이 광고주의 업종("${currentAdvertiser.industry||currentAdvertiser.autopost_pro_industry}")은 오토포스트 Pro 지원 업종에 해당하지 않습니다. `}(지원: {autopostIndustries.length>0?autopostIndustries.map(i=>i.label).join('·'):'병원·세무·학원·동물병원·이사·식당·쇼핑몰·렌터카'})</div>}
-        {autopostIndustrySupported&&autopostMissingBizNo&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이 광고주는 사업자등록번호가 등록되어 있지 않습니다. HOWTOM Universe의 광고주 정보에서 먼저 입력하세요.</div>}
-        {aiStatus?.provider==='autopost-pro'&&overrideLooksStale&&<div className="blog26-usage-warn" style={{marginBottom:8}}>⚠ 이 광고주의 "오토포스트 Pro 업종 코드"에 <b>"{currentAdvertiser?.autopost_pro_industry}"</b>가 들어있어 실제 업종({currentAdvertiser?.industry})과 다르게 이 값이 우선 적용됩니다. medical/tax/academy/vet/restaurant/shop/moving 중 하나가 아니라면 업종을 바꾸신 뒤 남은 예전 값일 수 있으니, HOWTOM Universe에서 이 필드를 비워두거나 올바른 코드로 수정하세요.</div>}
-        {retryReason==='save_failed'&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이전 생성이 완료됐지만 저장에 실패했습니다(이미 과금됐을 수 있음). 아래 버튼은 재생성하지 않고 저장만 다시 시도합니다. 이미 방금 저장에 성공했다면(화면이 갱신 안 됐을 수 있음) <button type="button" className="btn secondary mini" onClick={()=>void reload()}>새로고침</button>으로 최신 상태를 다시 불러오거나, 이 시도를 포기하고 <button type="button" className="btn secondary mini" onClick={()=>{if(confirm('이 생성 시도를 포기하고 새로 만드시겠어요? 방금 그 초안이 이미 저장됐다면 그대로 남고, 새로 누르면 새로운 생성 1건으로 별도 처리됩니다.')){setPendingIdempotencyKey(null);setRetryReason(null);}}}>취소하고 새로 만들기</button>를 누르세요.</div>}
-        {retryReason==='request_uncertain'&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이전 요청이 네트워크 오류 등으로 결과를 확인하지 못했습니다(생성됐는지 불확실). 아래 버튼을 다시 누르면 같은 시도로 안전하게 재시도합니다(중복 과금되지 않습니다). <button type="button" className="btn secondary mini" onClick={()=>{if(confirm('이 시도를 포기하고 완전히 새로 시작하시겠어요?')){setPendingIdempotencyKey(null);setRetryReason(null);}}}>취소하고 새로 만들기</button></div>}
-        <button className="btn primary wide" onClick={()=>void generate()} disabled={project.medicalReview.locked||!aiStatus?.configured||generating||generatingOwn||!autopostIndustrySupported||autopostMissingBizNo}>{generating?<>{retryReason==='save_failed'?'저장 재시도 중...':retryReason==='request_uncertain'?'재시도 중...':'생성 중... (잠시만요)'}</>:retryReason==='save_failed'?<><Save size={16}/> 저장만 다시 시도</>:retryReason==='request_uncertain'?<><Sparkles size={16}/> 다시 시도</>:<><Sparkles size={16}/> {aiStatus?.ownAi&&aiStatus.provider==='autopost-pro'?'오토포스트로 초안 만들기':'초안 만들기'}</>}</button>
-        <small className="blog26-help">{aiStatus?.provider==='autopost-pro'?'오토포스트 Pro가 업종별 규정을 반영해 초안을 작성합니다.':aiStatus?.configured?'제휴 업체 AI가 초안을 작성합니다.':'블로그 AI 원고 생성은 제휴 업체 API가 확정된 뒤 연결됩니다(연동 필요). 현재는 직접 작성·편집·저장 기능을 사용하세요.'}</small>
-        {aiStatus?.ownAi&&<>
-          <button className={`btn wide ${aiStatus.configured?'secondary':'primary'}`} style={{marginTop:10}} onClick={()=>void generateOwn()} disabled={project.medicalReview.locked||generating||generatingOwn}><Sparkles size={16}/> {generatingOwn?'자체 AI가 쓰는 중... (1~2분)':'자체 AI로 초안 만들기'}</button>
-          <small className="blog26-help">업종과 사업자등록번호에 상관없이 쓸 수 있고, 서브 키워드·지역·말투도 반영합니다. 블로그 월 한도는 1편 줄어듭니다.</small>
-        </>}
         {aiStatus?.provider==='autopost-pro'&&autopostSeat&&<div className="blog26-usage-box">
           {autopostSeat.plan==='trial'?<span>무료 체험 <b>{autopostSeat.trial_remaining ?? '-'}</b>건 남음</span>:<span>유료 플랜 사용 중</span>}
           {autopostSeat.status!=='active'&&<span className="blog26-usage-warn"> · 좌석이 {autopostSeat.status==='suspended'?'정지':autopostSeat.status} 상태입니다</span>}
@@ -504,7 +537,7 @@ export function BlogProductionPage(){
       </aside>
 
       <main className="blog26-editor card">
-        <div className="blog26-panel-title"><div><small>STEP 2</small><h3>초안·편집</h3></div><label className={`blog26-status-select ${statusTone(project.status)}`} title="콘텐츠 상태"><span className="sr-only">콘텐츠 상태</span><select value={project.status} onChange={e=>patchLocal({status:e.target.value as BlogProject['status']})}>{Object.entries(STATUS_LABEL).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>
+        <div className="blog26-panel-title"><div><h3>초안·편집</h3></div><label className={`blog26-status-select ${statusTone(project.status)}`} title="콘텐츠 상태"><span className="sr-only">콘텐츠 상태</span><select value={project.status} onChange={e=>patchLocal({status:e.target.value as BlogProject['status']})}>{Object.entries(STATUS_LABEL).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>
         <section className="blog26-title-section"><label>최종 제목<input value={project.selectedTitle} onChange={e=>patchLocal({selectedTitle:e.target.value})} placeholder="제목을 입력하거나 초안을 생성하세요." disabled={project.medicalReview.locked}/></label>{project.titleOptions.some(t=>t!==project.selectedTitle)&&<div className="blog26-title-options"><small>제목 후보</small>{project.titleOptions.map((title,i)=><button key={`${title}-${i}`} type="button" className={project.selectedTitle===title?'active':''} onClick={()=>patchLocal({selectedTitle:title})} disabled={project.medicalReview.locked}>{project.selectedTitle===title&&<Check size={12}/>}{title}</button>)}</div>}</section>
         <label className="blog26-url-row"><span>발행 URL</span><input value={project.publishedUrl||''} onChange={e=>patchLocal({publishedUrl:e.target.value})} placeholder="발행 후 URL 입력 (선택)"/></label>
         <details className="blog26-photo-drawer" open={advertiserAssets.length>0&&project.blocks.some(b=>b.type==='image')}>
@@ -512,7 +545,7 @@ export function BlogProductionPage(){
           <PhotoPanel assets={advertiserAssets} project={project} onAttach={attachAsset} onRegister={()=>setAssetOpen(true)} onDelete={async id=>{await blogApi.deleteAsset(id);setAssets(rows=>rows.filter(r=>r.assetId!==id));}} onUpdate={async(id,patch)=>{const updated=await blogApi.updateAsset(id,patch);setAssets(rows=>rows.map(r=>r.assetId===id?{...r,...updated}:r));}}/>
         </details>
         <div className="blog26-editor-toolbar"><b>본문 블록</b><span className="blog26-muted">{project.blocks.length}개{project.activeDraft?` · ${DRAFT_LABEL[project.activeDraft]} 초안`:''}</span>{project.drafts?.autopost&&project.drafts?.own&&<button type="button" className="btn secondary mini" style={{marginLeft:'auto'}} onClick={()=>setCompareOpen(true)}>두 글 비교</button>}</div>
-        <div className="blog26-blocks">{project.blocks.length===0&&<div className="blog26-editor-empty"><FileText size={28}/><b>아직 본문이 없습니다.</b><span>왼쪽에서 키워드를 입력하고 초안을 만들거나 블록을 직접 추가하세요.</span></div>}{project.blocks.map(block=><article key={block.blockId} id={`blog-block-${block.blockId}`} className={`blog26-block type-${block.type}`}>
+        <div className="blog26-blocks">{project.blocks.length===0&&<div className="blog26-editor-empty"><FileText size={28}/><b>아직 본문이 없습니다.</b><span>제작 설정에 키워드를 입력하고 초안을 만들거나 블록을 직접 추가하세요.</span></div>}{project.blocks.map(block=><article key={block.blockId} id={`blog-block-${block.blockId}`} className={`blog26-block type-${block.type}`}>
           <header><span>{BLOCK_LABEL[block.type]}</span>{!project.medicalReview.locked&&<button className="icon-btn danger" onClick={()=>removeBlock(block.blockId)}><Trash2 size={14}/></button>}</header>
           {block.type==='divider'?<hr/>:block.type==='html'?<HtmlBlockEditor block={block} locked={project.medicalReview.locked} onChange={change=>updateBlock(block.blockId,change)}/>:<>{block.type==='image'&&<div className="blog26-image-block">{block.assetId?(()=>{const a=assets.find(x=>x.assetId===block.assetId);return <><ImageIcon size={24}/><b>{a?.name||block.assetId}</b><span>{a?.url||'서버 자산'}</span></>})():<><ImageIcon size={24}/><span>사진을 연결하세요.</span></>}<button className="btn secondary" onClick={()=>{setActiveSide('photos');setAssetOpen(true)}} disabled={project.medicalReview.locked}>사진 선택</button></div>}<input value={block.title||''} onChange={e=>updateBlock(block.blockId,{title:e.target.value})} placeholder="블록 제목" disabled={project.medicalReview.locked}/>{block.type!=='image'&&<textarea rows={block.type==='paragraph'?7:4} value={block.text||''} onChange={e=>updateBlock(block.blockId,{text:e.target.value})} placeholder="내용을 입력하세요." disabled={project.medicalReview.locked}/>}</>}
         </article>)}</div>
@@ -530,37 +563,13 @@ export function BlogProductionPage(){
   </div>;
 }
 
-/** 오토포스트 Pro가 실제로 연결되어 있는지 한눈에 보여줍니다. "설정되어 있음"과
- * "실제로 작동함"은 다른 문제라서, 버튼을 눌러야 하는 실시간 연동 테스트를 따로 둡니다. */
-function AutopostProStatusBanner({aiStatus}:{aiStatus:{configured:boolean;provider:string|null;verifiedAt?:string|null}|null}){
-  const [testing,setTesting]=useState(false);
-  const [testResult,setTestResult]=useState<{connected:boolean;reason:string}|null>(null);
-  const runTest=async()=>{
-    setTesting(true);setTestResult(null);
-    try{setTestResult(await blogApi.testAutopostProConnection());}
-    catch(e){setTestResult({connected:false,reason:e instanceof Error?e.message:'연동 테스트에 실패했습니다.'});}
-    finally{setTesting(false);}
-  };
-  if(aiStatus===null)return null;
-  const configured=aiStatus.provider==='autopost-pro';
-  // "키가 설정되어 있다"와 "실제로 연결이 된다"는 다른 이야기입니다 - 실시간 테스트를
-  // 통과하기 전까지는 "연결됨"이라고 단정하지 않고 "설정됨"으로만 표시합니다.
-  // 실시간 테스트를 직접 누르지 않아도, 서버가 최근 오토포스트 Pro 호출(초안 생성 등)에
-  // 성공한 기록이 있으면 연결 정상으로 봅니다. 방금 누른 테스트 결과가 있으면 그게 우선입니다.
-  const verified=testResult?testResult.connected===true:Boolean(aiStatus.verifiedAt);
-  const failed=testResult?.connected===false;
-  const tone=!configured?'off':verified?'on':failed?'fail':'unverified';
-  const title=!configured?'⚠️ 오토포스트 Pro 미연결':verified?'✅ 오토포스트 Pro 연결 정상':failed?'❌ 오토포스트 Pro 연결 실패':'🔑 오토포스트 Pro API 키 설정됨(연결 미확인)';
-  const desc=!configured?'AUTOPOST_PRO_API_KEY가 설정되어 있지 않습니다. Railway 환경변수에 추가한 뒤 재배포하세요.'
-    :verified?(testResult?'실시간 연동 테스트를 통과했습니다.':`최근 오토포스트 Pro 호출에 성공했습니다(${new Date(aiStatus.verifiedAt!).toLocaleString('ko-KR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}).`)
-    :failed?testResult!.reason
-    :'API 키는 설정되어 있지만 아직 실제로 연결해보진 않았습니다. "실시간 연동 테스트"를 눌러 확인하세요.';
-  return <div className={`blog26-autopost-status ${tone}`}>
-    <div><b>{title}</b><span>{desc}</span></div>
-    {configured&&<button type="button" className="btn secondary mini" onClick={()=>void runTest()} disabled={testing}>{testing?'테스트 중...':'실시간 연동 테스트'}</button>}
-  </div>;
+/** 초안을 만들 수 있는 AI가 하나도 없을 때만 알립니다. 정상일 때는 자리를 차지하지 않게 숨기고,
+ * 연결 확인은 글 화면의 "더보기"에서 합니다. */
+function AutopostProStatusBanner({aiStatus}:{aiStatus:AiStatus|null}){
+  if(!aiStatus||aiStatus.configured||aiStatus.ownAi)return null;
+  return <div className="blog26-autopost-status off"><div><b>초안을 만드는 AI가 연결되어 있지 않습니다</b><span>Railway 환경변수에 AUTOPOST_PRO_API_KEY나 ANTHROPIC_API_KEY를 추가한 뒤 재배포하세요.</span></div></div>;
 }
-function BlogDashboard({advertisers,projects,allProjects,selectedAdvertiser,setSelectedAdvertiser,query,setQuery,onCreate,onOpen,onDelete,notice,aiStatus}:{advertisers:ReturnType<typeof useAdvertisers>[0];projects:BlogProject[];allProjects:BlogProject[];selectedAdvertiser:string;setSelectedAdvertiser:(v:string)=>void;query:string;setQuery:(v:string)=>void;onCreate:()=>void;onOpen:(id:string)=>void;onDelete:(id:string)=>void;notice:string;aiStatus:{configured:boolean;provider:string|null}|null}){
+function BlogDashboard({advertisers,projects,allProjects,selectedAdvertiser,setSelectedAdvertiser,query,setQuery,onCreate,onOpen,onDelete,notice,aiStatus}:{advertisers:ReturnType<typeof useAdvertisers>[0];projects:BlogProject[];allProjects:BlogProject[];selectedAdvertiser:string;setSelectedAdvertiser:(v:string)=>void;query:string;setQuery:(v:string)=>void;onCreate:()=>void;onOpen:(id:string)=>void;onDelete:(id:string)=>void;notice:string;aiStatus:AiStatus|null}){
   const {user} = useAuth();
   const isAdvertiserAccount = Boolean(user?.isAdvertiserAccount);
   const now=new Date();
@@ -572,7 +581,7 @@ function BlogDashboard({advertisers,projects,allProjects,selectedAdvertiser,setS
     published:scopedProjects.filter(p=>p.status==='published').length,
     warnings:scopedProjects.reduce((n,p)=>n+(p.complianceIssues?.filter(x=>x.severity!=='info').length||0),0)
   };
-  return <div className="blog26-page"><PageHeader title="블로그 제작" description="광고주별 콘텐츠 제작부터 SEO·업종별 규정 검수·의료광고 심의 관리까지 한곳에서 진행합니다." action={null}/><AutopostProStatusBanner aiStatus={aiStatus}/>{notice&&<div className="blog26-notice">{notice}</div>}
+  return <div className="blog26-page"><PageHeader title="블로그 제작" action={null}/><AutopostProStatusBanner aiStatus={aiStatus}/>{notice&&<div className="blog26-notice">{notice}</div>}
     {!advertisers.length?<section className="card blog26-zero"><Sparkles size={36}/><h2>아직 등록된 광고주가 없습니다.</h2><p>HOWTOM 유니버스는 샘플 데이터 없이 시작합니다. 광고주를 먼저 등록하면 블로그 제작 워크스페이스를 사용할 수 있습니다.</p><a className="btn primary" href={`${import.meta.env.VITE_UNIVERSE_URL || 'http://localhost:3000'}/advertisers`}><Plus size={15}/> 유니버스에서 광고주 등록</a></section>:<>
     <section className="blog26-kpis">{[['이번 달 제작',counts.month],['작성 중',counts.writing],['검토 필요',counts.review],['발행 완료',counts.published],['규정 경고',counts.warnings]].map(([label,value])=><article className="card" key={String(label)}><span>{label}</span><b>{value}</b></article>)}</section>
     <section className="card blog26-dashboard-toolbar"><div className="blog26-search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="제목·키워드 검색"/></div>{isAdvertiserAccount
