@@ -2,7 +2,7 @@ import DOMPurify from 'dompurify';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle, Archive, CalendarDays, Check, ChevronLeft, ClipboardCopy, ExternalLink, FileDown, FileText,
+  AlertTriangle, Archive, Check, ChevronLeft, ClipboardCopy, ExternalLink, FileDown, FileText,
   Image as ImageIcon, Link2, Lock, MoreHorizontal, Plus, RefreshCw, Save, Search, Settings2, ShieldCheck, Sparkles, Trash2, Unlock, Wand2
 } from 'lucide-react';
 import { PageHeader } from '../../components/PageHeader';
@@ -54,6 +54,7 @@ const uid=(p:string)=>`${p}-${Date.now()}-${Math.random().toString(36).slice(2,7
 const emptyStyle=(advertiserId:string):BlogStyleProfile=>({advertiserId,tone:'',rules:[],preferredPhrases:[],prohibitedPhrases:[],cta:'',sourceTexts:[]});
 const split=(value:string)=>value.split(/[,\n]/).map(x=>x.trim()).filter(Boolean);
 const fmt=(value:string)=>new Date(value).toLocaleString('ko-KR',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+const fmtDay=(value:string)=>new Date(value).toLocaleDateString('ko-KR',{month:'long',day:'numeric'});
 // 오토포스트 Pro가 실제로 받는 길이는 이 4개뿐입니다(짧게 700~900 / 보통 1,100~1,500 /
 // 길게 1,800~2,400 / 자동). 화면에는 이 4개만 보여주고, 대표 글자수는 표시용입니다.
 const LENGTH_OPTIONS:{value:'short'|'medium'|'long'|'auto';label:string;targetLength:number}[]=[
@@ -396,7 +397,7 @@ export function BlogProductionPage(){
   const exportFile=(kind:'html'|'txt')=>{if(!project)return;const body=project.blocks.map(b=>b.type==='html'?stripHtml(b.text||''):`${b.title||''}\n${b.text||''}`).join('\n\n');const html=`<!doctype html><html lang="ko"><meta charset="utf-8"><title>${project.selectedTitle}</title><body><h1>${project.selectedTitle}</h1>${project.blocks.map(b=>b.type==='html'?sanitizeHtml(b.text||''):b.type==='h2'?`<h2>${b.title}</h2><p>${b.text||''}</p>`:b.type==='h3'?`<h3>${b.title}</h3><p>${b.text||''}</p>`:b.type==='divider'?'<hr>':`<section><strong>${b.title||''}</strong><p>${(b.text||'').replace(/\n/g,'<br>')}</p></section>`).join('')}</body></html>`;const value=kind==='html'?html:`${project.selectedTitle}\n\n${body}`;const blob=new Blob([value],{type:kind==='html'?'text/html;charset=utf-8':'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`${project.selectedTitle||'blog'}.${kind}`;a.click();URL.revokeObjectURL(url);};
 
   if(loading)return <div className="blog26-page"><PageHeader title="블로그 제작" description="서버 데이터를 불러오는 중입니다."/><div className="blog26-loading">불러오는 중…</div></div>;
-  if(!project)return <BlogDashboard advertisers={advertisers} projects={filtered} allProjects={projects} selectedAdvertiser={selectedAdvertiser} setSelectedAdvertiser={setSelectedAdvertiser} query={query} setQuery={setQuery} onCreate={create} onOpen={id=>setParams({project:id})} onDelete={deleteProject} notice={notice} aiStatus={aiStatus}/>;
+  if(!project)return <BlogDashboard advertisers={advertisers} projects={filtered} allProjects={projects} selectedAdvertiser={selectedAdvertiser} query={query} setQuery={setQuery} onCreate={create} onOpen={id=>setParams({project:id})} onDelete={deleteProject} notice={notice} aiStatus={aiStatus}/>;
 
   const medical=isMedicalIndustry(project.industry);
   // 서버(mapIndustryToAutopostCode)와 정확히 같은 매핑 기준을 씁니다 - project.industry는
@@ -569,9 +570,7 @@ function AutopostProStatusBanner({aiStatus}:{aiStatus:AiStatus|null}){
   if(!aiStatus||aiStatus.configured||aiStatus.ownAi)return null;
   return <div className="blog26-autopost-status off"><div><b>초안을 만드는 AI가 연결되어 있지 않습니다</b><span>Railway 환경변수에 AUTOPOST_PRO_API_KEY나 ANTHROPIC_API_KEY를 추가한 뒤 재배포하세요.</span></div></div>;
 }
-function BlogDashboard({advertisers,projects,allProjects,selectedAdvertiser,setSelectedAdvertiser,query,setQuery,onCreate,onOpen,onDelete,notice,aiStatus}:{advertisers:ReturnType<typeof useAdvertisers>[0];projects:BlogProject[];allProjects:BlogProject[];selectedAdvertiser:string;setSelectedAdvertiser:(v:string)=>void;query:string;setQuery:(v:string)=>void;onCreate:()=>void;onOpen:(id:string)=>void;onDelete:(id:string)=>void;notice:string;aiStatus:AiStatus|null}){
-  const {user} = useAuth();
-  const isAdvertiserAccount = Boolean(user?.isAdvertiserAccount);
+function BlogDashboard({advertisers,projects,allProjects,selectedAdvertiser,query,setQuery,onCreate,onOpen,onDelete,notice,aiStatus}:{advertisers:ReturnType<typeof useAdvertisers>[0];projects:BlogProject[];allProjects:BlogProject[];selectedAdvertiser:string;query:string;setQuery:(v:string)=>void;onCreate:()=>void;onOpen:(id:string)=>void;onDelete:(id:string)=>void;notice:string;aiStatus:AiStatus|null}){
   const now=new Date();
   const scopedProjects=selectedAdvertiser?allProjects.filter(p=>p.advertiserId===selectedAdvertiser):allProjects;
   const counts={
@@ -583,12 +582,26 @@ function BlogDashboard({advertisers,projects,allProjects,selectedAdvertiser,setS
   };
   return <div className="blog26-page"><PageHeader title="블로그 제작" action={null}/><AutopostProStatusBanner aiStatus={aiStatus}/>{notice&&<div className="blog26-notice">{notice}</div>}
     {!advertisers.length?<section className="card blog26-zero"><Sparkles size={36}/><h2>아직 등록된 광고주가 없습니다.</h2><p>HOWTOM 유니버스는 샘플 데이터 없이 시작합니다. 광고주를 먼저 등록하면 블로그 제작 워크스페이스를 사용할 수 있습니다.</p><a className="btn primary" href={`${import.meta.env.VITE_UNIVERSE_URL || 'http://localhost:3000'}/advertisers`}><Plus size={15}/> 유니버스에서 광고주 등록</a></section>:<>
-    <section className="blog26-kpis">{[['이번 달 제작',counts.month],['작성 중',counts.writing],['검토 필요',counts.review],['발행 완료',counts.published],['규정 경고',counts.warnings]].map(([label,value])=><article className="card" key={String(label)}><span>{label}</span><b>{value}</b></article>)}</section>
-    <section className="card blog26-dashboard-toolbar"><div className="blog26-search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="제목·키워드 검색"/></div>{isAdvertiserAccount
-          ? <span className="blog26-adv-locked">{advertisers.find(a=>a.id===selectedAdvertiser)?.name||''}</span>
-          : <select value={selectedAdvertiser} onChange={e=>setSelectedAdvertiser(e.target.value)}><option value="">전체 광고주</option>{advertisers.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>}<button className="btn primary" onClick={onCreate} disabled={!selectedAdvertiser}><Plus size={15}/> 새 글</button></section>
-    <section className="card blog26-project-table"><div className="blog26-panel-title"><div><h3>저장한 글</h3><small>서버에 저장된 블로그 프로젝트</small></div></div>{projects.length?<div className="table-scroll"><table><thead><tr><th>제목</th><th>광고주</th><th>업종</th><th>키워드</th><th>검수</th><th>상태</th><th>수정일</th><th/></tr></thead><tbody>{projects.map(p=><tr key={p.projectId}><td><b>{p.selectedTitle||'제목 미정'}</b></td><td>{p.advertiserName}</td><td>{p.industry}</td><td>{p.primaryKeyword||'-'}</td><td><span className={`blog26-pill ${p.complianceIssues?.some(x=>x.severity==='danger')?'danger':p.complianceStatus==='reviewed'?'success':'neutral'}`}>{p.complianceStatus==='reviewed'?'검토완료':p.complianceIssues?.some(x=>x.severity==='danger')?'수정필요':'검토 전'}</span></td><td><span className={`blog26-pill ${statusTone(p.status)}`}>{STATUS_LABEL[p.status]||p.status}</span></td><td>{fmt(p.updatedAt)}</td><td><div className="action-row compact"><button className="btn secondary" onClick={()=>onOpen(p.projectId)}>열기</button><button className="icon-btn danger" title="삭제" onClick={()=>onDelete(p.projectId)}><Trash2 size={14}/></button></div></td></tr>)}</tbody></table></div>:<div className="blog26-list-empty"><FileText size={30}/><b>아직 작성한 글이 없습니다.</b><span>새 블로그 제작을 눌러 첫 콘텐츠를 만들어보세요.</span></div>}</section>
-    <section className="blog26-bottom-grid"><article className="card"><div className="blog26-panel-title"><div><h3>콘텐츠 캘린더</h3><small>{selectedAdvertiser?'선택 광고주 · ':''}발행 예정일 우선 · 미설정 시 생성일</small></div><CalendarDays size={18}/></div><BlogCalendar projects={scopedProjects} onOpen={onOpen}/></article><article className="card"><div className="blog26-panel-title"><div><h3>문체·자료</h3><small>광고주별 설정</small></div><Wand2 size={18}/></div><p className="blog26-muted">블로그 글을 연 뒤 광고주 문체 프로필, 선호 표현, 금지 표현, CTA, 참고 원문을 서버에 저장할 수 있습니다.</p><div className="blog26-resource-summary"><span>등록 광고주 <b>{advertisers.length}</b></span><span>현재 범위 콘텐츠 <b>{scopedProjects.length}</b></span><span>의료 심의 관리 <b>{scopedProjects.filter(p=>isMedicalIndustry(p.industry)).length}</b></span></div></article></section></>}</div>;
+    <section className="card blog26-summary">{[['이번 달',counts.month],['작성 중',counts.writing],['검토 필요',counts.review],['발행 완료',counts.published],['규정 경고',counts.warnings]].map(([label,value])=><div key={String(label)}><b>{value}</b><span>{label}</span></div>)}</section>
+    <section className="card blog26-posts">
+      <div className="blog26-posts-bar"><div className="blog26-search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="제목·키워드 검색" aria-label="제목·키워드 검색"/></div><button className="btn primary" onClick={onCreate} disabled={!selectedAdvertiser}><Plus size={15}/> 새 글</button></div>
+      {!selectedAdvertiser&&<p className="blog26-posts-hint">새 글을 쓰려면 맨 위에서 광고주를 선택하세요.</p>}
+      {projects.length?<ul>{projects.map(p=>{
+        const needsFix=p.complianceIssues?.some(x=>x.severity==='danger');
+        return <li key={p.projectId}>
+          <button type="button" className="blog26-post" onClick={()=>onOpen(p.projectId)}>
+            <b>{p.selectedTitle||'제목 미정'}</b>
+            <span className="blog26-post-meta">
+              <span className={`blog26-pill ${statusTone(p.status)}`}>{STATUS_LABEL[p.status]||p.status}</span>
+              {needsFix?<span className="blog26-pill danger">규정 수정 필요</span>:p.complianceStatus==='reviewed'&&<span className="blog26-pill success">규정 검토 완료</span>}
+              <small>{[selectedAdvertiser?'':p.advertiserName,p.primaryKeyword,fmtDay(p.updatedAt)].filter(Boolean).join(' · ')}</small>
+            </span>
+          </button>
+          <button type="button" className="icon-btn danger" title="삭제" aria-label={`${p.selectedTitle||'제목 미정'} 삭제`} onClick={()=>onDelete(p.projectId)}><Trash2 size={15}/></button>
+        </li>;})}</ul>
+      :<div className="blog26-list-empty small"><FileText size={28}/><b>{query?'검색한 글이 없습니다.':'아직 작성한 글이 없습니다.'}</b></div>}
+    </section>
+    <section className="card blog26-calendar-card"><h3>캘린더</h3><BlogCalendar projects={scopedProjects} onOpen={onOpen}/></section></>}</div>;
 }
 
 function BlogCalendar({projects,onOpen}:{projects:BlogProject[];onOpen:(id:string)=>void}){
