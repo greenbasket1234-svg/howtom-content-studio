@@ -1,0 +1,40 @@
+{
+  "title": "장기렌트 견적서 받았다면, 계약 전에 이 9가지를 물어보세요",
+  "advertiser": "하우투엠",
+  "advertiserIndustry": "광고 대행",
+  "advertiserWebsite": "https://www.howtom.co.kr",
+  "industry": "렌터카·자동차대여",
+  "purpose": "정보 제공",
+  "primaryKeyword": "장기렌트 견적서",
+  "secondaryKeywords": [
+    "장기렌트 견적",
+    "장기렌트 주의사항"
+  ],
+  "publishedUrl": "",
+  "tags": [
+    "장기렌트",
+    "장기렌트견적",
+    "장기렌트견적서",
+    "장기렌트주의사항",
+    "신차장기렌트",
+    "하우투카"
+  ],
+  "images": [
+    {
+      "file": "1.jpg",
+      "name": "견적서 9가지 1: 대표 사진"
+    },
+    {
+      "file": "2.jpg",
+      "name": "견적서 9가지 2: 체크리스트"
+    },
+    {
+      "file": "3.jpg",
+      "name": "견적서 9가지 3: 선납금과 보증금"
+    },
+    {
+      "file": "4.jpg",
+      "name": "견적서 9가지 4: 조건 맞추기"
+    }
+  ]
+}

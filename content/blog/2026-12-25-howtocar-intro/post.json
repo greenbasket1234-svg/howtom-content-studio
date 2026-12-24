@@ -1,0 +1,41 @@
+{
+  "title": "장기렌트, 어떤 차를 골라야 할지 모르겠다면: 하우투카를 소개합니다",
+  "advertiser": "하우투엠",
+  "advertiserIndustry": "광고 대행",
+  "advertiserWebsite": "https://www.howtom.co.kr",
+  "industry": "렌터카·자동차대여",
+  "purpose": "서비스 소개",
+  "primaryKeyword": "장기렌트",
+  "secondaryKeywords": [
+    "하우투카",
+    "장기렌트 견적"
+  ],
+  "publishedUrl": "https://blog.naver.com/revenir1/224530088151",
+  "publishedAt": "2026-12-24T22:33:00.000Z",
+  "tags": [
+    "하우투엠",
+    "하우투카",
+    "장기렌트",
+    "장기렌트견적",
+    "신차장기렌트"
+  ],
+  "images": [
+    {
+      "file": "1.jpg",
+      "name": "하우투카 소개 1: 대표 사진",
+      "memo": "차량 사진: TuRbO_J, Wikimedia Commons, CC BY 2.0, 배경 등 수정. 다시 쓸 때도 출처 표시 필요"
+    },
+    {
+      "file": "2.jpg",
+      "name": "하우투카 소개 2: AI와 채팅"
+    },
+    {
+      "file": "3.jpg",
+      "name": "하우투카 소개 3: 견적서 점검"
+    },
+    {
+      "file": "4.jpg",
+      "name": "하우투카 소개 4: 네 가지 기능"
+    }
+  ]
+}

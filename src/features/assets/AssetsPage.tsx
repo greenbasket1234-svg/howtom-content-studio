@@ -12,7 +12,8 @@ const CONFIG: Record<AssetType, { title: string; icon: typeof ImageIcon }> = {
 };
 
 export function AssetsPage({ assetType }: { assetType: AssetType }) {
-  const { advertisers, selectedId } = useAdvertiserContext();
+  const { advertisers, selected } = useAdvertiserContext();
+  const selectedId = selected?.id; // '전체 보기'면 undefined
   const config = CONFIG[assetType];
   const [rows, setRows] = useState<ContentAsset[]>([]);
   const [loading, setLoading] = useState(true);

@@ -14,7 +14,8 @@ const fmt = (v?: string) => { if (!v) return '-'; const d = new Date(v); return 
 
 export function ProductionLibraryPage() {
   const navigate = useNavigate();
-  const { selectedId } = useAdvertiserContext();
+  const { selected } = useAdvertiserContext();
+  const selectedId = selected?.id; // '전체 보기'면 undefined
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
