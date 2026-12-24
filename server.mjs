@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ctxCanAccessAdvertiser } from './lib/studioHelpers.mjs';
 import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo } from './lib/sessionPolicy.mjs';
+import { flightDaysFrom, parseAdLibraryLink } from './lib/adLibraryLink.mjs';
 import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2765,6 +2766,38 @@ const server = http.createServer(async (req, res) => {
              cleanText(body.country || 'KR', 5), body.startDate || null, body.isActive === undefined ? null : Boolean(body.isActive), flightDays,
              viewCount, likeCount, Array.isArray(body.tags) ? body.tags.map(x => cleanText(x, 60)).filter(Boolean) : [], cleanText(body.memo || '', 1000) || null]
           );
+          return sendJson(res, 201, { id });
+        }
+        // Meta 광고 라이브러리에서 찾은 광고를 링크로 저장합니다(API 없이 사람이 붙여 넣는 방식).
+        if (req.method === 'POST' && pathname === '/api/references/meta-link') {
+          const body = await readJson(req);
+          const ad = parseAdLibraryLink(body.link);
+          if (ad.error) return sendJson(res, 400, { error: ad.error });
+          const pageName = cleanText(body.pageName || '', 200);
+          if (!pageName) return sendJson(res, 400, { error: '페이지(브랜드) 이름을 입력하세요.' });
+          const startDate = cleanText(body.startDate || '', 10);
+          const flight = flightDaysFrom(startDate);
+          if (flight.error) return sendJson(res, 400, { error: flight.error });
+          const isActive = Boolean(body.isActive);
+          const advertiserId = cleanText(body.advertiserId || '', 120);
+          let advertiserUuid = null;
+          if (advertiserId) {
+            if (!ctxCanAccessAdvertiser(payload, advertiserId)) return sendJson(res, 403, { error: '이 광고주에 접근할 권한이 없습니다.' });
+            const advRes = await pgPool.query(`SELECT id FROM advertisers WHERE tenant_id=$1 AND id::text=$2`, [tenantId, advertiserId]);
+            advertiserUuid = advRes.rows[0]?.id || null;
+          }
+          // 광고주를 정하지 않은 공용 레퍼런스는 전체 광고주를 보는 직원만 만들 수 있습니다.
+          if (!advertiserUuid && payload.advertiserIds !== null) return sendJson(res, 400, { error: '광고주를 먼저 선택하세요.' });
+          const dup = await pgPool.query(
+            `SELECT 1 FROM content_references WHERE tenant_id=$1 AND platform='meta' AND external_id=$2 AND advertiser_id IS NOT DISTINCT FROM $3::uuid`,
+            [tenantId, ad.id, advertiserUuid]);
+          if (dup.rows[0]) return sendJson(res, 409, { error: '이미 저장한 광고입니다.' });
+          const id = makeId('ref');
+          await pgPool.query(
+            `INSERT INTO content_references (id, tenant_id, advertiser_id, platform, external_id, page_name, is_competitor, body, headline, ad_snapshot_url, country, start_date, is_active, flight_days)
+             VALUES ($1,$2,$3,'meta',$4,$5,$6,$7,$8,$9,'KR',$10,$11,$12)`,
+            [id, tenantId, advertiserUuid, ad.id, pageName, Boolean(body.isCompetitor), cleanText(body.body || '', 4000), cleanText(body.headline || '', 300),
+             ad.url, startDate || null, isActive, isActive ? flight.flightDays : null]);
           return sendJson(res, 201, { id });
         }
         const refMatch = pathname.match(/^\/api\/references\/([^/]+)$/);

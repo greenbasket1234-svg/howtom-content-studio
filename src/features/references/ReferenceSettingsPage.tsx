@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ExternalLink, PlayCircle, XCircle } from 'lucide-react';
+import { CheckCircle2, Link2, PlayCircle, XCircle } from 'lucide-react';
 import { PageHeader } from '../../components/PageHeader';
 import { referencesApi } from './referencesApi';
 
@@ -32,15 +32,13 @@ export function ReferenceSettingsPage() {
         {status === null ? <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>확인 중...</p> : (
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0' }}>
-              {status.meta ? <CheckCircle2 size={18} color="#16a34a" /> : <XCircle size={18} color="#dc2626" />}
-              <span><b>Meta 광고 라이브러리</b> — {status.meta ? '연결됨' : '연결되지 않음'}</span>
+              {status.meta ? <CheckCircle2 size={18} color="#16a34a" /> : <Link2 size={18} color="var(--accent)" />}
+              <span><b>Meta 광고 라이브러리</b> — {status.meta ? '연결됨' : '링크로 직접 저장'}</span>
             </div>
-            {!status.meta && (
-              <div className="content-notice" style={{ background: '#fef2f2', color: '#b91c1c', marginBottom: 10 }}>
-                관리자가 신원 확인(Identity Confirmation)을 마친 Meta 계정의 토큰을 <code>META_AD_LIBRARY_ACCESS_TOKEN</code> 환경변수로 등록해야 검색·수집이 가능합니다.
-                <br /><a href="https://www.facebook.com/ID" target="_blank" rel="noreferrer" style={{ color: '#b91c1c', textDecoration: 'underline', display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 6 }}>신원 확인 페이지 열기 <ExternalLink size={13} /></a>
-              </div>
-            )}
+            <div className="content-notice" style={{ background: '#EEF0FF', color: '#3730A3', marginBottom: 10 }}>
+              Meta API는 유럽(EU)에 노출되지 않은 광고 중 정치·사회 이슈 광고만 제공해서, 한국에만 나가는 일반 광고는 자동으로 모을 수 없습니다.
+              대신 <b>레퍼런스 탐색 → Meta 광고</b>에서 광고를 찾아 링크로 저장하세요.
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0' }}>
               {status.youtube ? <CheckCircle2 size={18} color="#16a34a" /> : <XCircle size={18} color="#dc2626" />}
               <span><b>YouTube</b> — {status.youtube ? '연결됨' : '연결되지 않음'}</span>
@@ -66,6 +64,7 @@ export function ReferenceSettingsPage() {
         )}
       </section>
 
+      {status?.meta && (
       <section className="cs-card content-section">
         <div className="content-section-head"><h3>레퍼런스 자동 수집 Worker</h3><button className="cs-btn cs-btn-primary" onClick={runNow} disabled={running || !status?.meta}><PlayCircle size={15} /> {running ? '실행 요청 중...' : '지금 바로 실행'}</button></div>
         {notice && <div className="content-notice">{notice}</div>}
@@ -88,12 +87,13 @@ export function ReferenceSettingsPage() {
         ) : <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>상태를 불러오는 중입니다...</p>}
         <p style={{ fontSize: 12.5, color: 'var(--text-muted)', margin: '8px 0 0' }}>Meta 경쟁사 광고에만 적용됩니다(신규 발견은 자동 저장, 기존 저장분은 게재 중/종료 상태만 최신으로 갱신). YouTube 경쟁 채널 자동 수집은 아직 지원되지 않습니다.</p>
       </section>
+      )}
 
       <section className="cs-card content-section">
         <div className="content-section-head"><h3>현재 수집 방식</h3></div>
         <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13.5, color: 'var(--text-secondary)' }}>
-          <li><b>레퍼런스 탐색</b>에서 Meta 또는 YouTube 탭을 선택해 키워드로 검색하면 실시간으로 조회합니다. 저장 버튼을 눌러야만 실제로 보관됩니다.</li>
-          <li><b>경쟁사 모니터링</b>(Meta)에 등록한 브랜드는 위 자동 수집 Worker가 하루 2번 자동으로 수집하며, <b>"지금 수집"</b> 버튼으로 즉시 확인할 수도 있습니다.</li>
+          <li><b>레퍼런스 탐색</b>에서 YouTube 또는 Instagram을 키워드로 검색하면 실시간으로 조회합니다. 저장 버튼을 눌러야만 실제로 보관됩니다.</li>
+          <li><b>Meta 광고</b>는 광고 라이브러리 웹사이트에서 찾은 뒤 링크와 문구를 붙여 넣어 저장합니다. <b>경쟁사 모니터링</b>에 등록한 브랜드도 같은 방식입니다.</li>
           <li>검색 결과 자체(영상 원본 파일 등)는 서버에 저장하지 않고, 미리보기 링크나 썸네일 URL만 보여줍니다. 저장한 레퍼런스만 필요한 정보(문구·링크·조회수 등)를 데이터베이스에 남깁니다.</li>
           <li>Meta 광고의 매체 지출·클릭 등 비공개 성과 데이터는 표시하지 않습니다. YouTube의 조회수·좋아요 수는 공개 정보라 표시합니다.</li>
         </ul>

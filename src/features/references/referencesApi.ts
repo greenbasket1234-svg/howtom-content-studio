@@ -6,6 +6,7 @@ export const referencesApi = {
   search: (body: { platform?: 'meta' | 'youtube' | 'instagram' | 'tiktok' | 'threads'; keyword?: string; pageIds?: string[]; channelId?: string; igBusinessAccountId?: string; mode?: 'account' | 'hashtag'; country?: string }) => apiFetch<{ status: 'ok' | 'error'; results?: SearchResult[]; error?: string }>('/api/references/search', { method: 'POST', body: JSON.stringify(body) }),
   list: (advertiserId?: string) => apiFetch<SavedReference[]>(`/api/references${advertiserId ? `?advertiserId=${advertiserId}` : ''}`),
   save: (body: Partial<SavedReference>) => apiFetch<{ id: string }>('/api/references', { method: 'POST', body: JSON.stringify(body) }),
+  saveMetaLink: (body: { link: string; pageName: string; body?: string; headline?: string; startDate?: string; isActive: boolean; isCompetitor?: boolean; advertiserId?: string }) => apiFetch<{ id: string }>('/api/references/meta-link', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: string, body: { memo?: string; tags?: string[] }) => apiFetch<{ ok: boolean }>(`/api/references/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (id: string) => apiFetch<{ ok: boolean }>(`/api/references/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   analyze: (id: string) => apiFetch<{ analysis: ReferenceAiAnalysis; analyzedAt: string }>(`/api/references/${encodeURIComponent(id)}/analyze`, { method: 'POST' }),

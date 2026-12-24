@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ExternalLink, FolderPlus, Save, Search, Sparkles, Trash2, Trophy } from 'lucide-react';
+import { ExternalLink, FolderPlus, Link2, Save, Search, Sparkles, Trash2, Trophy } from 'lucide-react';
 import { PageHeader } from '../../components/PageHeader';
 import { useAdvertiserContext } from '../../context/AdvertiserContext';
+import { adLibraryUrl } from './adLibraryUrl';
+import { MetaAdLinkModal } from './MetaAdLinkModal';
 import { referencesApi } from './referencesApi';
 import type { ReferenceBoard, SavedReference, SearchResult } from './referenceTypes';
 
@@ -10,17 +12,14 @@ const fmt = (v?: string | null) => { if (!v) return '-'; const d = new Date(v); 
 type Platform = 'meta' | 'youtube' | 'instagram' | 'tiktok' | 'threads';
 // 탭 순서: 실제로 검색되는 YouTube를 맨 앞(기본)으로 둡니다.
 const PLATFORM_LABEL: Record<Platform, string> = { youtube: 'YouTube 영상', instagram: 'Instagram', meta: 'Meta 광고', tiktok: 'TikTok', threads: 'Threads' };
-// Meta 광고는 신원 확인 이슈로 API 검색 대신 Meta 광고 라이브러리 웹사이트로 연결합니다.
+// Meta 광고는 API 검색 대신 광고 라이브러리 웹사이트에서 찾아 링크로 저장합니다.
 // (Meta API는 EU 밖 광고 중 사회 이슈·정치 광고만 돌려줘서, 한국 업종 광고는 API로 볼 수 없습니다.)
 const LINK_ONLY: Platform[] = ['meta'];
-function adLibraryUrl(platform: Platform, keyword: string) {
-  const params = new URLSearchParams({ active_status: 'active', ad_type: 'all', country: 'KR', media_type: 'all', search_type: 'keyword_unordered', q: keyword });
-  return `https://www.facebook.com/ads/library/?${params.toString()}`;
-}
 
 export function ReferenceExplorePage() {
   const navigate = useNavigate();
-  const { advertisers, selectedId } = useAdvertiserContext();
+  const { advertisers, selected } = useAdvertiserContext();
+  const selectedId = selected?.id; // '전체 보기'면 undefined
   const [connectorStatus, setConnectorStatus] = useState<{ meta: boolean; youtube: boolean; instagram: boolean; tiktok: boolean; threads: boolean } | null>(null);
   const [platform, setPlatform] = useState<Platform>('youtube');
   const [keyword, setKeyword] = useState('');
@@ -35,14 +34,15 @@ export function ReferenceExplorePage() {
   const [boardPickerFor, setBoardPickerFor] = useState('');
   const [notice, setNotice] = useState('');
   const [analyzingId, setAnalyzingId] = useState('');
+  const [linkOpen, setLinkOpen] = useState(false);
 
   useEffect(() => { referencesApi.connectorStatus().then(setConnectorStatus).catch(() => setConnectorStatus({ meta: false, youtube: false, instagram: false, tiktok: false, threads: false })); }, []);
-  const loadSaved = () => { referencesApi.list(selectedId || undefined).then(setSaved).catch(() => setSaved([])); };
+  const loadSaved = () => { referencesApi.list(selectedId).then(setSaved).catch(() => setSaved([])); };
   useEffect(() => { loadSaved(); referencesApi.boards().then(setBoards).catch(() => setBoards([])); }, [selectedId]);
   const platformConfigured = connectorStatus?.[platform];
   const notYetSupported = platform === 'tiktok' || platform === 'threads';
   const linkOnly = LINK_ONLY.includes(platform);
-  const openAdLibrary = () => window.open(adLibraryUrl(platform, keyword.trim()), '_blank', 'noopener,noreferrer');
+  const openAdLibrary = () => window.open(adLibraryUrl(keyword.trim()), '_blank', 'noopener,noreferrer');
 
   const runSearch = async () => {
     if (!keyword.trim()) { setSearchError('검색어를 입력하세요.'); return; }
@@ -93,7 +93,7 @@ export function ReferenceExplorePage() {
 
   return (
     <div className="content-system-page">
-      <PageHeader title="레퍼런스 탐색" description="YouTube 영상과 Instagram 게시물을 검색해 저장하고, Meta 광고는 Meta 광고 라이브러리에서 바로 확인합니다." />
+      <PageHeader title="레퍼런스 탐색" description="YouTube 영상과 Instagram 게시물을 검색해 저장하고, Meta 광고는 광고 라이브러리에서 찾아 링크로 저장합니다." />
       {notice && <div className="content-notice">{notice}</div>}
 
       <div className="content-quick-tabs">
@@ -108,8 +108,8 @@ export function ReferenceExplorePage() {
         </div>
       ) : linkOnly ? (
         <div className="content-notice" style={{ background: '#EEF0FF', color: '#3730A3' }}>
-          Meta 광고는 신원 확인 이슈로 Studio 안에서 바로 검색하지 않고, <b>Meta 광고 라이브러리</b>로 연결합니다.
-          키워드를 입력하고 "광고 라이브러리에서 보기"를 누르면 새 탭에서 한국에 게재 중인 Facebook·Instagram 광고를 볼 수 있습니다.
+          키워드로 <b>광고 라이브러리에서 보기</b>를 누르면 한국에 게재 중인 Facebook·Instagram 광고가 새 탭에 열립니다.
+          마음에 드는 광고는 링크를 복사해 <b>링크로 저장</b>에 붙여 넣으세요.
         </div>
       ) : connectorStatus && platformConfigured === false && (
         <div className="content-notice" style={{ background: '#fef2f2', color: '#b91c1c' }}>
@@ -129,9 +129,12 @@ export function ReferenceExplorePage() {
           )}
           <div className="content-search" style={{ flex: 1 }}><Search size={16} /><input value={keyword} onChange={e => setKeyword(e.target.value)} onKeyDown={e => e.key === 'Enter' && (linkOnly ? openAdLibrary() : runSearch())} placeholder={platform === 'instagram' ? (igMode === 'account' ? '비즈니스 계정 아이디 (예: @brand_official)' : '해시태그 (예: 다이어트보조제)') : '검색할 키워드 (예: 다이어트 보조제)'} /></div>
           {linkOnly ? (
-            <a className="cs-btn cs-btn-primary" href={adLibraryUrl(platform, keyword.trim())} target="_blank" rel="noopener noreferrer">
+            <>
+            <a className="cs-btn cs-btn-primary" href={adLibraryUrl(keyword.trim())} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={15} /> 광고 라이브러리에서 보기
             </a>
+            <button className="cs-btn" onClick={() => setLinkOpen(true)}><Link2 size={15} /> 링크로 저장</button>
+            </>
           ) : (
             <button className="cs-btn cs-btn-primary" onClick={runSearch} disabled={searching || platformConfigured === false}>{searching ? '검색 중...' : '검색'}</button>
           )}
@@ -188,7 +191,7 @@ export function ReferenceExplorePage() {
                 ) : <span>미리보기 없음</span>}
               </div>
               <div className="content-reference-body">
-                {r.flightDays !== null && r.flightDays >= 30 && r.isActive && <span className="content-status good" style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 4 }}><Trophy size={12} /> 장기 게재 · {r.flightDays}일째</span>}
+                {r.flightDays !== null && r.flightDays >= 30 && r.isActive && <span className="content-status good" style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 4 }}><Trophy size={12} /> 장기 게재 · {r.platform === 'meta' ? `저장 당시 ${r.flightDays}일째` : `${r.flightDays}일째`}</span>}
                 <b style={{ fontSize: 13 }}>{r.pageName || r.advertiserName || '레퍼런스'}</b>
                 {r.headline && <p style={{ fontWeight: 650 }}>{r.headline}</p>}
                 <p>{r.body || r.description || '-'}</p>
@@ -221,6 +224,15 @@ export function ReferenceExplorePage() {
           {!saved.length && <div className="content-empty">아직 저장한 레퍼런스가 없습니다. 위에서 검색 후 저장해보세요.</div>}
         </div>
       </section>
+
+      {linkOpen && (
+        <MetaAdLinkModal
+          advertiserId={selectedId}
+          advertiserName={selected?.name}
+          onClose={() => setLinkOpen(false)}
+          onSaved={() => { setLinkOpen(false); setNotice('저장했습니다.'); loadSaved(); }}
+        />
+      )}
     </div>
   );
 }
