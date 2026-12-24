@@ -1,9 +1,10 @@
 import { apiFetch } from '../../context/AuthContext';
-import type { AutopostBilling, AutopostComplianceResult, AutopostSeat, BlogAsset, BlogProject, BlogStyleProfile } from './blogTypes';
+import type { AutopostBilling, AutopostComplianceResult, AutopostSeat, BlogAsset, BlogDraftEngine, BlogProject, BlogStyleProfile } from './blogTypes';
 
 export class OverageConfirmRequiredError extends Error {}
 
-export type GenerateResponse = { generator: string; aiError?: string; titles: string[]; blocks: BlogProject['blocks']; billing?: AutopostBilling | null; providerDraftId?: string | null; tags?: string[]; tagsText?: string; metaDescription?: string; idempotencyKey: string; saveWarning?: string; replayed?: boolean; photoWarnings?: {id:string;url:string;why:string}[]; styleWarnings?: {index:number;label:string;matched:string[];message:string}[] };
+export type GenerateResponse = { generator: string; aiError?: string; titles: string[]; blocks: BlogProject['blocks']; billing?: AutopostBilling | null; providerDraftId?: string | null; tags?: string[]; tagsText?: string; metaDescription?: string; idempotencyKey: string; saveWarning?: string; replayed?: boolean; photoWarnings?: {id:string;url:string;why:string}[]; styleWarnings?: {index:number;label:string;matched:string[];message:string}[]; drafts?: BlogProject['drafts']; activeDraft?: BlogDraftEngine };
+export type AiStatus = { configured: boolean; provider: string | null; verifiedAt?: string | null; ownAi?: { provider: string; model: string } | null };
 export type SeatListItem = AutopostSeat & { advertiser_id: string; advertiser_name: string };
 
 export const blogApi = {
@@ -12,7 +13,7 @@ export const blogApi = {
   createProject: (body: Partial<BlogProject>) => apiFetch<BlogProject>('/api/blog/projects', { method: 'POST', body: JSON.stringify(body) }),
   patchProject: (id: string, body: Partial<BlogProject> & { unlockForRevision?: boolean }) => apiFetch<BlogProject>(`/api/blog/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteProject: (id: string) => apiFetch<{ ok: boolean }>(`/api/blog/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  async generate(body: Partial<BlogProject> & { projectId: string; confirmOverage?: boolean; idempotencyKey: string; numImages?: number; length?: 'short' | 'medium' | 'long' | 'auto' }) {
+  async generate(body: Partial<BlogProject> & { projectId: string; confirmOverage?: boolean; idempotencyKey: string; numImages?: number; length?: 'short' | 'medium' | 'long' | 'auto'; engine?: BlogDraftEngine }) {
     try {
       return await apiFetch<GenerateResponse>('/api/blog/generate', { method: 'POST', body: JSON.stringify(body) });
     } catch (error) {
@@ -21,7 +22,7 @@ export const blogApi = {
       throw error;
     }
   },
-  aiStatus: () => apiFetch<{ configured: boolean; provider: string | null; verifiedAt?: string | null }>('/api/blog/ai-status'),
+  aiStatus: () => apiFetch<AiStatus>('/api/blog/ai-status'),
   testAutopostProConnection: () => apiFetch<{ connected: boolean; reason: string; status?: number | null }>('/api/blog/autopost-pro/test-connection'),
 
   // 좌석: GET은 조회만(없으면 404, 새로 안 만듦), POST가 실제 생성입니다.

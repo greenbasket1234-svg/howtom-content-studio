@@ -48,7 +48,12 @@ export type BlogProject = {
   metaDescription?:string;
   // 오토포스트 Pro 업종별 규정검수(HOWTOM 자체 사전점검과 별개) 마지막 결과.
   autopostCompliance?:AutopostComplianceResult|null;
+  // 오토포스트와 자체 AI가 쓴 초안을 나란히 보관합니다. 지금 본문이 어느 쪽인지는 activeDraft입니다.
+  drafts?:Partial<Record<BlogDraftEngine,BlogDraft>>;
+  activeDraft?:BlogDraftEngine;
 };
+export type BlogDraftEngine = 'autopost'|'own';
+export type BlogDraft = {titles:string[];title:string;blocks:BlogBlock[];tags:string[];metaDescription:string;billing?:AutopostBilling|null;providerDraftId?:string|null;createdAt:string};
 export type BlogStyleProfile = {
   advertiserId:string;
   tone:string;

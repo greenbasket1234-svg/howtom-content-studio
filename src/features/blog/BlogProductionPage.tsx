@@ -10,11 +10,12 @@ import { useAdvertisers } from '../../hooks/useAdvertisers';
 import { apiFetch } from '../../context/AuthContext';
 import { useAdvertiserContext } from '../../context/AdvertiserContext';
 import { useAuth } from '../../context/AuthContext';
-import { blogApi, OverageConfirmRequiredError } from './blogApi';
+import { blogApi, OverageConfirmRequiredError, type AiStatus } from './blogApi';
+import { BlogDraftCompareModal, DRAFT_LABEL, snapshotDraft } from './BlogDraftCompare';
 import { assetsApi, type ContentAsset } from '../assets/assetsApi';
 import { analyzeBlogSeo } from './blogSeoEngine';
 import { analyzeCompliance, isMedicalIndustry } from './complianceEngine';
-import type { BlogAsset, BlogBlock, BlogBlockType, BlogProject, BlogStyleProfile } from './blogTypes';
+import type { BlogAsset, BlogBlock, BlogBlockType, BlogDraftEngine, BlogProject, BlogStyleProfile } from './blogTypes';
 import { frontendBlogProviderAdapter, getAdvertiserBlogIntegration, upsertBlogIntegration, type BlogIntegration, type BlogIntegrationMode } from '../../utils/blogIntegrationStore';
 
 type AutopostIndustry = { code: string; label: string; org_label?: string };
@@ -178,8 +179,10 @@ export function BlogProductionPage(){
   const showToast=(message:string,tone:'ok'|'error'='ok')=>setToast({message,tone});
   const [integrationOpen,setIntegrationOpen]=useState(false);
   const [apiSendOpen,setApiSendOpen]=useState(false);
-  const [aiStatus,setAiStatus]=useState<{configured:boolean;provider:string|null;verifiedAt?:string|null}|null>(null);
+  const [aiStatus,setAiStatus]=useState<AiStatus|null>(null);
   const [generating,setGenerating]=useState(false);
+  const [generatingOwn,setGeneratingOwn]=useState(false);
+  const [compareOpen,setCompareOpen]=useState(false);
   const [pendingIdempotencyKey,setPendingIdempotencyKey]=useState<string|null>(null);
   // 재시도 상태를 하나로 뭉뚱그리지 않고 이유를 구분합니다:
   // - 'save_failed': 오토포스트 Pro 생성은 확실히 끝났는데(과금됐을 수 있음) HOWTOM 저장만 실패
@@ -284,8 +287,9 @@ export function BlogProductionPage(){
     setPendingIdempotencyKey(idempotencyKey);
     setOverageConfirm(null);setGenerating(true);
     try{
+      if(project.activeDraft==='own')await blogApi.patchProject(project.projectId,project); // 자체 AI 글을 고친 내용이 비교용 초안에 남도록 먼저 저장합니다.
       const result=await blogApi.generate({...project,confirmOverage,idempotencyKey,length:lengthChoice,numImages});
-      const next={...project,titleOptions:result.titles,selectedTitle:result.titles[0]||'',blocks:result.blocks,status:'writing' as const,billing:result.billing||null,providerDraftId:result.providerDraftId||null,tags:result.tags||[],metaDescription:result.metaDescription||'',autopostCompliance:null};
+      const next={...project,titleOptions:result.titles,selectedTitle:result.titles[0]||'',blocks:result.blocks,status:'writing' as const,billing:result.billing||null,providerDraftId:result.providerDraftId||null,tags:result.tags||[],metaDescription:result.metaDescription||'',autopostCompliance:null,drafts:result.drafts??project.drafts,activeDraft:result.activeDraft??project.activeDraft};
       setProject(next);
       // 사진 경고가 있으면 표시합니다 (네이버 붙여넣기 전 확인 필요)
       setPhotoWarnings(Array.isArray(result.photoWarnings) ? result.photoWarnings : []);
@@ -318,6 +322,34 @@ export function BlogProductionPage(){
       setNotice(e instanceof Error?e.message:'초안 생성에 실패했습니다.');
     }
     finally{setGenerating(false);}
+  };
+  // 자체 AI 초안은 건당 과금 동의나 복구 절차가 없어서, 오토포스트의 재시도 키(pendingIdempotencyKey)와
+  // 섞이지 않게 매번 새 키로 따로 요청합니다. 키의 '-own-'은 서버가 복구 목록에서 빼는 표시입니다.
+  const generateOwn=async()=>{
+    if(!project?.primaryKeyword){setNotice('메인 키워드를 먼저 입력하세요.');return;}
+    setGeneratingOwn(true);
+    try{
+      await blogApi.patchProject(project.projectId,project); // 저장하지 않은 수정도 비교용 초안에 남도록 먼저 저장합니다.
+      const result=await blogApi.generate({...project,engine:'own',idempotencyKey:`${project.projectId}-own-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,length:lengthChoice});
+      setProject({...project,titleOptions:result.titles,selectedTitle:result.titles[0]||'',blocks:result.blocks,status:'writing',billing:null,providerDraftId:null,tags:result.tags||[],metaDescription:result.metaDescription||'',autopostCompliance:null,drafts:result.drafts??project.drafts,activeDraft:'own'});
+      setPhotoWarnings([]);setStyleWarnings([]);setTagsText(result.tagsText||'');setAutopostCompliance(null);
+      setNotice(result.saveWarning?'초안은 만들었지만 저장하지 못했습니다. 오른쪽 위 "서버 저장"을 눌러 주세요.':result.drafts?.autopost?'자체 AI가 초안을 만들었습니다. "두 글 비교"에서 오토포스트 글과 나란히 볼 수 있습니다.':'자체 AI가 초안을 만들었습니다.');
+    }catch(e){setNotice(e instanceof Error?e.message:'자체 AI 초안 생성에 실패했습니다.');}
+    finally{setGeneratingOwn(false);}
+  };
+  /** 비교 화면에서 고른 글을 본문으로 올립니다. 지금 본문(고친 내용 포함)은 제 칸에 남겨 둡니다. */
+  const useDraft=async(engine:BlogDraftEngine)=>{
+    const picked=project?.drafts?.[engine];
+    if(!project||!picked)return;
+    const active=project.activeDraft;
+    const ok=await patch({
+      drafts:{...project.drafts,...(active&&active!==engine?{[active]:snapshotDraft(project)}:{})},activeDraft:engine,
+      titleOptions:picked.titles,selectedTitle:picked.title,blocks:picked.blocks,tags:picked.tags,metaDescription:picked.metaDescription,
+      billing:picked.billing??null,providerDraftId:picked.providerDraftId??null,
+    });
+    if(!ok)return;
+    setAutopostCompliance(null);setPhotoWarnings([]);setStyleWarnings([]);setTagsText(picked.tags.map(t=>`#${t.replace(/^#/,'')}`).join(' '));
+    setCompareOpen(false);showToast(`${DRAFT_LABEL[engine]} 글로 바꿨어요.`);
   };
   const runAutopostCompliance=async()=>{
     if(!project)return;
@@ -449,8 +481,12 @@ export function BlogProductionPage(){
         {aiStatus?.provider==='autopost-pro'&&overrideLooksStale&&<div className="blog26-usage-warn" style={{marginBottom:8}}>⚠ 이 광고주의 "오토포스트 Pro 업종 코드"에 <b>"{currentAdvertiser?.autopost_pro_industry}"</b>가 들어있어 실제 업종({currentAdvertiser?.industry})과 다르게 이 값이 우선 적용됩니다. medical/tax/academy/vet/restaurant/shop/moving 중 하나가 아니라면 업종을 바꾸신 뒤 남은 예전 값일 수 있으니, HOWTOM Universe에서 이 필드를 비워두거나 올바른 코드로 수정하세요.</div>}
         {retryReason==='save_failed'&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이전 생성이 완료됐지만 저장에 실패했습니다(이미 과금됐을 수 있음). 아래 버튼은 재생성하지 않고 저장만 다시 시도합니다. 이미 방금 저장에 성공했다면(화면이 갱신 안 됐을 수 있음) <button type="button" className="btn secondary mini" onClick={()=>void reload()}>새로고침</button>으로 최신 상태를 다시 불러오거나, 이 시도를 포기하고 <button type="button" className="btn secondary mini" onClick={()=>{if(confirm('이 생성 시도를 포기하고 새로 만드시겠어요? 방금 그 초안이 이미 저장됐다면 그대로 남고, 새로 누르면 새로운 생성 1건으로 별도 처리됩니다.')){setPendingIdempotencyKey(null);setRetryReason(null);}}}>취소하고 새로 만들기</button>를 누르세요.</div>}
         {retryReason==='request_uncertain'&&<div className="blog26-usage-warn" style={{marginBottom:8}}>이전 요청이 네트워크 오류 등으로 결과를 확인하지 못했습니다(생성됐는지 불확실). 아래 버튼을 다시 누르면 같은 시도로 안전하게 재시도합니다(중복 과금되지 않습니다). <button type="button" className="btn secondary mini" onClick={()=>{if(confirm('이 시도를 포기하고 완전히 새로 시작하시겠어요?')){setPendingIdempotencyKey(null);setRetryReason(null);}}}>취소하고 새로 만들기</button></div>}
-        <button className="btn primary wide" onClick={()=>void generate()} disabled={project.medicalReview.locked||!aiStatus?.configured||generating||!autopostIndustrySupported||autopostMissingBizNo}>{generating?<>{retryReason==='save_failed'?'저장 재시도 중...':retryReason==='request_uncertain'?'재시도 중...':'생성 중... (잠시만요)'}</>:retryReason==='save_failed'?<><Save size={16}/> 저장만 다시 시도</>:retryReason==='request_uncertain'?<><Sparkles size={16}/> 다시 시도</>:<><Sparkles size={16}/> 초안 만들기</>}</button>
+        <button className="btn primary wide" onClick={()=>void generate()} disabled={project.medicalReview.locked||!aiStatus?.configured||generating||generatingOwn||!autopostIndustrySupported||autopostMissingBizNo}>{generating?<>{retryReason==='save_failed'?'저장 재시도 중...':retryReason==='request_uncertain'?'재시도 중...':'생성 중... (잠시만요)'}</>:retryReason==='save_failed'?<><Save size={16}/> 저장만 다시 시도</>:retryReason==='request_uncertain'?<><Sparkles size={16}/> 다시 시도</>:<><Sparkles size={16}/> {aiStatus?.ownAi&&aiStatus.provider==='autopost-pro'?'오토포스트로 초안 만들기':'초안 만들기'}</>}</button>
         <small className="blog26-help">{aiStatus?.provider==='autopost-pro'?'오토포스트 Pro가 업종별 규정을 반영해 초안을 작성합니다.':aiStatus?.configured?'제휴 업체 AI가 초안을 작성합니다.':'블로그 AI 원고 생성은 제휴 업체 API가 확정된 뒤 연결됩니다(연동 필요). 현재는 직접 작성·편집·저장 기능을 사용하세요.'}</small>
+        {aiStatus?.ownAi&&<>
+          <button className={`btn wide ${aiStatus.configured?'secondary':'primary'}`} style={{marginTop:10}} onClick={()=>void generateOwn()} disabled={project.medicalReview.locked||generating||generatingOwn}><Sparkles size={16}/> {generatingOwn?'자체 AI가 쓰는 중... (1~2분)':'자체 AI로 초안 만들기'}</button>
+          <small className="blog26-help">업종과 사업자등록번호에 상관없이 쓸 수 있고, 서브 키워드·지역·말투도 반영합니다. 블로그 월 한도는 1편 줄어듭니다.</small>
+        </>}
         {aiStatus?.provider==='autopost-pro'&&autopostSeat&&<div className="blog26-usage-box">
           {autopostSeat.plan==='trial'?<span>무료 체험 <b>{autopostSeat.trial_remaining ?? '-'}</b>건 남음</span>:<span>유료 플랜 사용 중</span>}
           {autopostSeat.status!=='active'&&<span className="blog26-usage-warn"> · 좌석이 {autopostSeat.status==='suspended'?'정지':autopostSeat.status} 상태입니다</span>}
@@ -475,7 +511,7 @@ export function BlogProductionPage(){
           <summary><ImageIcon size={15}/><b>사진 라이브러리</b><span className="blog26-count">{advertiserAssets.length}</span><small>초안 생성 시 AI가 자동 배치</small><button type="button" className="btn secondary mini" onClick={e=>{e.preventDefault();setAssetOpen(true);}}><Plus size={13}/> 사진 등록</button></summary>
           <PhotoPanel assets={advertiserAssets} project={project} onAttach={attachAsset} onRegister={()=>setAssetOpen(true)} onDelete={async id=>{await blogApi.deleteAsset(id);setAssets(rows=>rows.filter(r=>r.assetId!==id));}} onUpdate={async(id,patch)=>{const updated=await blogApi.updateAsset(id,patch);setAssets(rows=>rows.map(r=>r.assetId===id?{...r,...updated}:r));}}/>
         </details>
-        <div className="blog26-editor-toolbar"><b>본문 블록</b><span className="blog26-muted">{project.blocks.length}개</span></div>
+        <div className="blog26-editor-toolbar"><b>본문 블록</b><span className="blog26-muted">{project.blocks.length}개{project.activeDraft?` · ${DRAFT_LABEL[project.activeDraft]} 초안`:''}</span>{project.drafts?.autopost&&project.drafts?.own&&<button type="button" className="btn secondary mini" style={{marginLeft:'auto'}} onClick={()=>setCompareOpen(true)}>두 글 비교</button>}</div>
         <div className="blog26-blocks">{project.blocks.length===0&&<div className="blog26-editor-empty"><FileText size={28}/><b>아직 본문이 없습니다.</b><span>왼쪽에서 키워드를 입력하고 초안을 만들거나 블록을 직접 추가하세요.</span></div>}{project.blocks.map(block=><article key={block.blockId} id={`blog-block-${block.blockId}`} className={`blog26-block type-${block.type}`}>
           <header><span>{BLOCK_LABEL[block.type]}</span>{!project.medicalReview.locked&&<button className="icon-btn danger" onClick={()=>removeBlock(block.blockId)}><Trash2 size={14}/></button>}</header>
           {block.type==='divider'?<hr/>:block.type==='html'?<HtmlBlockEditor block={block} locked={project.medicalReview.locked} onChange={change=>updateBlock(block.blockId,change)}/>:<>{block.type==='image'&&<div className="blog26-image-block">{block.assetId?(()=>{const a=assets.find(x=>x.assetId===block.assetId);return <><ImageIcon size={24}/><b>{a?.name||block.assetId}</b><span>{a?.url||'서버 자산'}</span></>})():<><ImageIcon size={24}/><span>사진을 연결하세요.</span></>}<button className="btn secondary" onClick={()=>{setActiveSide('photos');setAssetOpen(true)}} disabled={project.medicalReview.locked}>사진 선택</button></div>}<input value={block.title||''} onChange={e=>updateBlock(block.blockId,{title:e.target.value})} placeholder="블록 제목" disabled={project.medicalReview.locked}/>{block.type!=='image'&&<textarea rows={block.type==='paragraph'?7:4} value={block.text||''} onChange={e=>updateBlock(block.blockId,{text:e.target.value})} placeholder="내용을 입력하세요." disabled={project.medicalReview.locked}/>}</>}
@@ -484,6 +520,7 @@ export function BlogProductionPage(){
       </main>
 
     </div>
+    {compareOpen&&<BlogDraftCompareModal project={project} sanitize={sanitizeHtml} toText={stripHtml} locked={project.medicalReview.locked} onClose={()=>setCompareOpen(false)} onUse={engine=>void useDraft(engine)}/>}
     {styleOpen&&style&&<StyleModal profile={style} onClose={()=>setStyleOpen(false)} onSave={async next=>{const saved=await blogApi.saveStyle(project.advertiserId,next);setStyle(saved);setStyleOpen(false);setNotice('광고주 문체 프로필을 서버에 저장했습니다.');}}/>}
     {toast&&<div className={`blog26-toast ${toast.tone}`} role="status" aria-live="polite">{toast.tone==='ok'?<Check size={16}/>:<AlertTriangle size={16}/>}<span>{toast.message}</span></div>}
     {refDocsOpen&&<ReferenceDocModal advertiserId={project.advertiserId} currentText={project.referenceText||''} onClose={()=>setRefDocsOpen(false)} onInsert={text=>{patchLocal({referenceText:text.slice(0,1000)});setRefDocsOpen(false);}}/>}

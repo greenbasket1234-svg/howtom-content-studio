@@ -22,6 +22,7 @@ import { ctxCanAccessAdvertiser } from './lib/studioHelpers.mjs';
 import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo } from './lib/sessionPolicy.mjs';
 import { flightDaysFrom, parseAdLibraryLink } from './lib/adLibraryLink.mjs';
 import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
+import { OWN_DRAFT_SCHEMA, buildOwnDraftPrompt, parseOwnDraft, mergeDrafts } from './lib/ownBlogDraft.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4100);
@@ -1278,6 +1279,46 @@ async function setAutopostProSeatStatus(advertiserId, action) {
   return updated;
 }
 
+async function collectBlogPhotos(tenantId, advertiserId) {
+  // 광고주의 사진 자산을 photos 배열로 구성해 초안 생성(오토포스트 Pro·자체 AI)에 전달합니다.
+  // AI는 파일 자체가 아닌 tags/caption 텍스트만 읽고 사진 위치를 판단합니다.
+  if (!advertiserId || !pgPool) return [];
+  const assetRows = await pgPool.query(
+    `SELECT data FROM blog_assets WHERE tenant_id=$1 AND data->>'advertiserId'=$2 ORDER BY created_at DESC LIMIT 200`,
+    [tenantId, advertiserId]
+  ).catch(() => ({ rows: [] }));
+  const studioImages = await listStudioImageAssets(tenantId, [advertiserId]);
+  return [...assetRows.rows.map(r => r.data), ...studioImages]
+    .filter(a => {
+      if (!a?.url) return false;
+      if (a.url.startsWith('data:')) return false; // base64: API 거부(400)
+      return true;
+    })
+    .map(a => {
+      // 상대경로(/photos/...)는 SITE_URL을 붙여 절대 URL로 변환합니다.
+      let url = a.url;
+      if (url.startsWith('/')) {
+        // SITE_URL 없으면 Railway 자체 도메인 환경변수로 자동 감지합니다.
+        const siteUrl = (process.env.SITE_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/$/, '');
+        url = siteUrl ? `${siteUrl}${url}` : url;
+      }
+      return {
+        id: a.assetId,
+        // caption 텍스트는 AI가 사진 배치를 판단하는 컨텍스트로만 사용합니다.
+        // tags에 합쳐서 AI에 전달하고, 실제 발행 캡션은 빈 값으로 보냅니다.
+        // caption을 채우면 블로그에 독자에게 그 문장이 그대로 노출됩니다.
+        tags: [
+          Array.isArray(a.tags) ? a.tags.join(', ') : (a.tags || ''),
+          a.caption || '',
+        ].filter(Boolean).join(' | '),
+        caption: '', // 발행 캡션은 항상 빈 값 — 사진 설명이 블로그에 그대로 노출되지 않도록
+        url,
+      };
+    })
+    // 절대 URL만 전송합니다(상대 URL은 SITE_URL 미설정 시 그대로 남음).
+    .filter(p => p.url.startsWith('http'));
+}
+
 /** 제휴 업체 API를 호출합니다. 오토포스트 Pro가 연결되어 있으면 우선 사용하고,
  * 없으면 기존 범용 BLOG_PARTNER_API_URL(다른 업체용)로 대체합니다. */
 async function callBlogGenerationProvider(brief) {
@@ -1289,45 +1330,7 @@ async function callBlogGenerationProvider(brief) {
     const seatRow = await ensureAutopostProSeat(tenantId, advertiser);
     const idempotencyKey = brief.idempotencyKey ? String(brief.idempotencyKey) : undefined;
 
-    // 광고주의 사진 자산을 photos 배열로 구성해 오토포스트 Pro에 전달합니다.
-    // AI는 파일 자체가 아닌 tags/caption 텍스트만 읽고 사진 위치를 판단합니다.
-    let photosPayload = [];
-    if (brief.advertiserId && pgPool) {
-      const assetRows = await pgPool.query(
-        `SELECT data FROM blog_assets WHERE tenant_id=$1 AND data->>'advertiserId'=$2 ORDER BY created_at DESC LIMIT 200`,
-        [tenantId, brief.advertiserId]
-      ).catch(() => ({ rows: [] }));
-      const studioImages = await listStudioImageAssets(tenantId, [brief.advertiserId]);
-      photosPayload = [...assetRows.rows.map(r => r.data), ...studioImages]
-        .filter(a => {
-          if (!a?.url) return false;
-          if (a.url.startsWith('data:')) return false; // base64: API 거부(400)
-          return true;
-        })
-        .map(a => {
-          // 상대경로(/photos/...)는 SITE_URL을 붙여 절대 URL로 변환합니다.
-          let url = a.url;
-          if (url.startsWith('/')) {
-            // SITE_URL 없으면 Railway 자체 도메인 환경변수로 자동 감지합니다.
-            const siteUrl = (process.env.SITE_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/$/, '');
-            url = siteUrl ? `${siteUrl}${url}` : url;
-          }
-          return {
-            id: a.assetId,
-            // caption 텍스트는 AI가 사진 배치를 판단하는 컨텍스트로만 사용합니다.
-            // tags에 합쳐서 AI에 전달하고, 실제 발행 캡션은 빈 값으로 보냅니다.
-            // caption을 채우면 블로그에 독자에게 그 문장이 그대로 노출됩니다.
-            tags: [
-              Array.isArray(a.tags) ? a.tags.join(', ') : (a.tags || ''),
-              a.caption || '',
-            ].filter(Boolean).join(' | '),
-            caption: '', // 발행 캡션은 항상 빈 값 — 사진 설명이 블로그에 그대로 노출되지 않도록
-            url,
-          };
-        })
-        // 절대 URL만 전송합니다(상대 URL은 SITE_URL 미설정 시 그대로 남음).
-        .filter(p => p.url.startsWith('http'));
-    }
+    const photosPayload = await collectBlogPhotos(tenantId, brief.advertiserId);
 
     try {
       // 광고주 문체 프로필 로드 (style_samples용)
@@ -1535,6 +1538,73 @@ async function callAiInsights(systemPrompt, userPrompt) {
   }
   return callAnthropic(systemPrompt, userPrompt);
 }
+// ── 자체 AI 블로그 초안 ─────────────────────────────────────────────────
+// 오토포스트 Pro와 나란히 쓰는 두 번째 초안입니다. 기본은 이미 등록된 AI 키를 그대로 쓰고
+// (Anthropic 키가 있으면 우선, 없으면 AI_INSIGHTS의 OpenAI 키), 블로그만 다른 AI를 쓰려면
+// BLOG_AI_PROVIDER(anthropic|openai)와 BLOG_AI_MODEL로 바꿉니다.
+const BLOG_AI_PROVIDER = (process.env.BLOG_AI_PROVIDER || '').trim().toLowerCase();
+const BLOG_AI_MODEL = (process.env.BLOG_AI_MODEL || '').trim();
+const BLOG_AI_TIMEOUT_MS = 180_000;
+function ownBlogAi() {
+  const openai = AI_INSIGHTS_PROVIDER === 'openai' && AI_INSIGHTS_API_KEY
+    ? { provider: 'openai', model: BLOG_AI_MODEL || AI_INSIGHTS_MODEL, key: AI_INSIGHTS_API_KEY } : null;
+  const anthropic = ANTHROPIC_API_KEY
+    ? { provider: 'anthropic', model: BLOG_AI_MODEL || 'claude-sonnet-5-6', key: ANTHROPIC_API_KEY } : null;
+  if (BLOG_AI_PROVIDER === 'openai') return openai;
+  if (BLOG_AI_PROVIDER === 'anthropic') return anthropic;
+  return anthropic || openai;
+}
+async function callOwnBlogAi(ai, system, user) {
+  const isClaude = ai.provider === 'anthropic';
+  let res; let data;
+  try {
+    res = await fetch(isClaude ? 'https://api.anthropic.com/v1/messages' : 'https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      signal: AbortSignal.timeout(BLOG_AI_TIMEOUT_MS),
+      headers: isClaude
+        ? { 'content-type': 'application/json', 'x-api-key': ai.key, 'anthropic-version': '2023-06-01' }
+        : { 'content-type': 'application/json', authorization: `Bearer ${ai.key}` },
+      body: JSON.stringify(isClaude
+        ? { model: ai.model, max_tokens: 16000, system, messages: [{ role: 'user', content: user }], output_config: { format: { type: 'json_schema', schema: OWN_DRAFT_SCHEMA } } }
+        : { model: ai.model, max_completion_tokens: 12000, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], response_format: { type: 'json_schema', json_schema: { name: 'blog_draft', strict: true, schema: OWN_DRAFT_SCHEMA } } }),
+    });
+    data = await res.json();
+  } catch (error) {
+    throw new Error(error?.name === 'TimeoutError' ? '자체 AI 응답이 3분 안에 오지 않았습니다. 다시 시도해 주세요.' : `자체 AI에 연결하지 못했습니다: ${error?.message || error}`);
+  }
+  if (!res.ok) throw new Error(`자체 AI 오류(HTTP ${res.status}): ${data?.error?.message || '알 수 없는 오류'}`);
+  const stop = isClaude ? data.stop_reason : data.choices?.[0]?.finish_reason;
+  if (stop === 'refusal' || stop === 'content_filter' || data.choices?.[0]?.message?.refusal) throw new Error('AI가 이 주제의 글쓰기를 거절했습니다. 키워드나 참고자료를 바꿔 주세요.');
+  if (stop !== 'end_turn' && stop !== 'stop') throw new Error('AI가 글을 끝까지 쓰지 못했습니다. 다시 시도해 주세요.');
+  return isClaude
+    ? (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('')
+    : (data.choices?.[0]?.message?.content || '');
+}
+async function generateOwnBlogDraft(brief) {
+  const ai = ownBlogAi();
+  if (!ai) { const e = new Error('자체 AI가 연결되지 않았습니다. ANTHROPIC_API_KEY 또는 AI_INSIGHTS_API_KEY가 필요합니다.'); e.status = 400; throw e; }
+  const tenantId = await getCurrentTenantId();
+  const advRes = await pgPool.query('SELECT id, name, industry, autopost_pro_industry FROM advertisers WHERE tenant_id=$1 AND id::text=$2', [tenantId, brief.advertiserId]);
+  const advertiser = advRes.rows[0];
+  if (!advertiser) throw new Error('광고주를 찾을 수 없습니다.');
+  const photos = brief.usePhotos ? (await collectBlogPhotos(tenantId, brief.advertiserId)).slice(0, 60) : [];
+  const styleRow = brief.useStyle
+    ? await pgPool.query('SELECT data FROM blog_styles WHERE tenant_id=$1 AND advertiser_id::text=$2 LIMIT 1', [tenantId, brief.advertiserId]).catch(() => ({ rows: [] }))
+    : { rows: [] };
+  const { system, user } = buildOwnDraftPrompt({
+    advertiserName: advertiser.name, industry: advertiser.industry || brief.industry, industryCode: mapIndustryToAutopostCode(advertiser),
+    keyword: brief.primaryKeyword, secondaryKeywords: brief.secondaryKeywords, region: brief.region, contentType: brief.contentType, purpose: brief.purpose,
+    tone: brief.tone, length: mapLengthToAutopostCode(brief.length || brief.targetLength), notes: brief.referenceText, style: styleRow.rows[0]?.data || null, photos,
+  });
+  const draft = parseOwnDraft(await callOwnBlogAi(ai, system, user), photos);
+  return {
+    generator: 'howtom-ai', titles: draft.titles,
+    blocks: [{ blockId: `html-${Date.now()}`, type: 'html', title: '', text: draft.bodyHtml }],
+    billing: null, providerDraftId: null, tags: draft.tags, tagsText: draft.tagsText, metaDescription: draft.metaDescription,
+    photoWarnings: [], styleWarnings: [],
+  };
+}
+
 // ── 구독 한도·사용량 (Universe와 같은 DB의 advertiser_subscriptions/usage_events 재사용) ──
 // Universe에 있는 checkFeature/reserveUsage와 완전히 같은 로직입니다. 예전엔 Content
 // Studio의 생성 경로(블로그/광고/문서/영상 대본)가 이 시스템과 전혀 연결되어 있지 않아서,
@@ -3210,7 +3280,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (req.method === 'GET' && pathname === '/api/blog/ai-status') {
           const verified = Boolean(autopostProLastOkAt) && (!autopostProLastAuthFailAt || autopostProLastOkAt > autopostProLastAuthFailAt);
-          return sendJson(res, 200, { configured: blogGenerationConfigured(), provider: autopostProConfigured() ? 'autopost-pro' : (blogGenerationConfigured() ? 'partner' : null), verifiedAt: verified ? autopostProLastOkAt : null });
+          return sendJson(res, 200, { configured: blogGenerationConfigured(), provider: autopostProConfigured() ? 'autopost-pro' : (blogGenerationConfigured() ? 'partner' : null), verifiedAt: verified ? autopostProLastOkAt : null, ownAi: (ai => (ai ? { provider: ai.provider, model: ai.model } : null))(ownBlogAi()) });
         }
 
         // 환경변수가 "설정되어 있는지"와 "실제로 유효해서 API가 응답하는지"는 다른 문제라,
@@ -3408,6 +3478,13 @@ const server = http.createServer(async (req, res) => {
             length: cleanText(body.length || '', 20), numImages: body.numImages, confirmOverage: Boolean(body.confirmOverage),
             idempotencyKey,
           };
+          // 자체 AI 초안일 때만 값을 더합니다 - 오토포스트 요청의 지문(briefFingerprint)은 예전과 같아야
+          // 배포 전에 시작한 시도를 같은 키로 이어서 재시도할 수 있습니다.
+          const engine = body.engine === 'own' ? 'own' : 'autopost';
+          if (engine === 'own') Object.assign(brief, {
+            engine, contentType: cleanText(body.contentType || '', 60), purpose: cleanText(body.purpose || '', 60),
+            usePhotos: body.options?.photos !== false, useStyle: body.options?.style !== false,
+          });
           // 참고자료(notes): 직접 입력한 참고자료 + 광고주 문서 자산(이 글에서 제외한 것 빼고)을 1,000자로 합칩니다.
           // 예전엔 여기서 referenceText를 brief에 넣지 않아 참고자료가 오토포스트 Pro로 전달되지 않았습니다.
           const notesInfo = await buildBlogNotes(tenantId, verifiedAdvertiserId,
@@ -3436,7 +3513,8 @@ const server = http.createServer(async (req, res) => {
             }
           }
           if (reqRow?.status === 'completed') {
-            return sendJson(res, 200, { ...reqRow.result, billing: reqRow.billing, idempotencyKey, replayed: true });
+            const saved = projectRow.rows[0].data || {};
+            return sendJson(res, 200, { ...reqRow.result, billing: reqRow.billing, idempotencyKey, replayed: true, drafts: saved.drafts || {}, activeDraft: engine });
           }
 
           // "처리 중(processing)" 상태가 5분 넘게 갱신이 없으면 죽은 프로세스가 남긴 것으로
@@ -3509,7 +3587,7 @@ const server = http.createServer(async (req, res) => {
             // 처리권을 확보한 경우에만 AI 생성을 호출합니다(awaiting_overage 재개 경로 포함).
             try {
               const brief2 = { ...brief };
-              genResult = sanitizeDeep(await callBlogGenerationProvider(brief2));
+              genResult = sanitizeDeep(await (engine === 'own' ? generateOwnBlogDraft(brief2) : callBlogGenerationProvider(brief2)));
               await pgPool.query(
                 `UPDATE blog_generation_requests SET status='ai_completed', billing=$2, result=$3, provider_draft_id=$4, updated_at=now() WHERE tenant_id=$1 AND idempotency_key=$5`,
                 [tenantId, JSON.stringify(genResult.billing || null), JSON.stringify(genResult), genResult.providerDraftId || null, idempotencyKey]
@@ -3549,18 +3627,20 @@ const server = http.createServer(async (req, res) => {
               console.error('[블로그 생성] 저장 대상 프로젝트가 삭제됨:', { projectId, idempotencyKey });
               return sendJson(res, 409, { error: '생성이 완료됐지만 프로젝트가 삭제되어 저장할 수 없습니다. 관리자에게 문의해주세요.', code: 'project_deleted', idempotencyKey });
             }
+            const stamp = new Date().toISOString();
+            const drafts = mergeDrafts(cur.rows[0].data, engine, genResult, stamp);
             const updated = {
-              ...cur.rows[0].data,
+              ...cur.rows[0].data, drafts, activeDraft: engine,
               titleOptions: genResult.titles || [], selectedTitle: genResult.titles?.[0] || '', blocks: genResult.blocks || [], status: 'writing',
               // 재생성은 본문을 통째로 새로 만드는 것이므로, 과거 검수 결과는 무조건
               // 무효화합니다 - 프론트가 이 필드를 뭘 보내든 서버가 직접 정합니다.
               autopostCompliance: null,
               billing: genResult.billing || null, providerDraftId: genResult.providerDraftId || null, tags: genResult.tags || [], metaDescription: genResult.metaDescription || '',
-              updatedAt: new Date().toISOString(),
+              updatedAt: stamp,
             };
             await pgPool.query('UPDATE blog_projects SET data=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2', [tenantId, projectId, JSON.stringify(updated)]);
             await pgPool.query(`UPDATE blog_generation_requests SET status='completed', completed_at=now(), updated_at=now() WHERE tenant_id=$1 AND idempotency_key=$2`, [tenantId, idempotencyKey]);
-            return sendJson(res, 200, { ...genResult, idempotencyKey });
+            return sendJson(res, 200, { ...genResult, idempotencyKey, drafts, activeDraft: engine });
           } catch (saveError) {
             console.error('[블로그 생성] 저장 실패:', { projectId, idempotencyKey, error: saveError?.message || saveError, stack: saveError?.stack });
             return sendJson(res, 200, {
@@ -3605,6 +3685,7 @@ const server = http.createServer(async (req, res) => {
             `SELECT idempotency_key, status, brief_fingerprint, updated_at, result
              FROM blog_generation_requests
              WHERE tenant_id=$1 AND project_id=$2 AND status IN ('processing','awaiting_overage')
+               AND idempotency_key NOT LIKE '%-own-%' -- 자체 AI 시도는 과금 복구 대상이 아닙니다
              ORDER BY updated_at DESC LIMIT 1`,
             [tenantId, projectId]
           );

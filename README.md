@@ -36,6 +36,14 @@ HOWTOM 유니버스(광고 운영)에서 콘텐츠 관련 기능을 분리한 �
 
 두 경로를 하나로 합치지 않는 이유는, 나중에 블로그 원고 제휴사가 바뀌어도 다른 AI 기능(레퍼런스 분석 등)에 영향이 없도록 하기 위해서입니다.
 
+### 자체 AI 블로그 초안
+
+블로그 제작 화면의 "자체 AI로 초안 만들기"는 오토포스트 Pro를 거치지 않고 우리 AI 키로 직접 씁니다(`lib/ownBlogDraft.mjs`). 두 초안은 프로젝트의 `drafts`에 함께 보관되고 "두 글 비교"에서 고릅니다.
+
+- `ANTHROPIC_API_KEY`가 있으면 Claude(`claude-sonnet-5-6`)를, 없으면 `AI_INSIGHTS_API_KEY`(OpenAI)를 씁니다.
+- 블로그 글만 다른 AI로 쓰려면 `BLOG_AI_PROVIDER`(`anthropic` 또는 `openai`)와 `BLOG_AI_MODEL`을 설정합니다.
+- "매일 자동 글"은 아직 오토포스트 Pro만 씁니다.
+
 ### 오토포스트 Pro 설정·테스트 방법
 
 1. Railway Variables에 `AUTOPOST_PRO_API_KEY`를 설정합니다(`AUTOPOST_PRO_BASE_URL`은 기본값 `https://aiblog.zionlabs.org`을 그대로 두면 됩니다).
