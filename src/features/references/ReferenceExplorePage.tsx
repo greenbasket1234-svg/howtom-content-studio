@@ -109,7 +109,7 @@ export function ReferenceExplorePage() {
       ) : linkOnly ? (
         <div className="content-notice" style={{ background: '#EEF0FF', color: '#3730A3' }}>
           키워드로 <b>광고 라이브러리에서 보기</b>를 누르면 한국에 게재 중인 Facebook·Instagram 광고가 새 탭에 열립니다.
-          마음에 드는 광고는 링크를 복사해 <b>링크로 저장</b>에 붙여 넣으세요.
+          마음에 드는 광고는 글을 통째로 복사해 <b>링크로 저장</b>에 붙여 넣으세요.
         </div>
       ) : connectorStatus && platformConfigured === false && (
         <div className="content-notice" style={{ background: '#fef2f2', color: '#b91c1c' }}>
