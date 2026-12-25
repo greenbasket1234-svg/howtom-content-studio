@@ -19,6 +19,12 @@ export type DailyPost = {
 };
 export type DailyRunResult = { status: string; created: number; failed: number; stopped: boolean; message: string; plan: DailyPlan };
 
+export type ScheduleState = 'planned' | 'today' | 'late' | 'ready' | 'published' | 'deleted';
+export type BlogSchedule = {
+  title: string; advertiser: string; advertiserId: string; active: boolean; requestedAt: string; days: string; time: string; perPost: string;
+  items: { date: string; topic: string; state: ScheduleState; title: string; projectId: string; publishedUrl: string }[];
+};
+
 /** 새 글 수 배지를 다시 불러오라고 메뉴에 알립니다. */
 export const DAILY_UNSEEN_EVENT = 'howtom-daily-unseen-refresh';
 export function notifyDailyUnseenChanged() { window.dispatchEvent(new Event(DAILY_UNSEEN_EVENT)); }
@@ -29,6 +35,7 @@ export const blogDailyApi = {
   deletePlan: (advertiserId: string) => apiFetch<{ ok: boolean }>(`/api/blog/daily/plans/${encodeURIComponent(advertiserId)}`, { method: 'DELETE' }),
   runNow: (advertiserId: string, idempotencyKey: string) => apiFetch<DailyRunResult>(`/api/blog/daily/plans/${encodeURIComponent(advertiserId)}/run`, { method: 'POST', body: JSON.stringify({ idempotencyKey }) }),
   posts: (advertiserId?: string) => apiFetch<{ items: DailyPost[] }>(`/api/blog/daily/posts${advertiserId ? `?advertiserId=${encodeURIComponent(advertiserId)}` : ''}`).then(r => r.items),
+  schedule: () => apiFetch<{ schedule: BlogSchedule | null }>('/api/blog/daily/schedule').then(r => r.schedule),
   unseen: () => apiFetch<{ count: number }>('/api/blog/daily/unseen').then(r => r.count),
   markSeen: (projectId: string) => apiFetch<{ ok: boolean }>(`/api/blog/daily/posts/${encodeURIComponent(projectId)}/seen`, { method: 'POST', body: '{}' }),
 };

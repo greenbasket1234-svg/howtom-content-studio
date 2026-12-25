@@ -5,6 +5,7 @@ import { PageHeader } from '../../components/PageHeader';
 import { apiFetch } from '../../context/AuthContext';
 import { ALL_ADVERTISERS_ID, useAdvertiserContext } from '../../context/AdvertiserContext';
 import { blogDailyApi, notifyDailyUnseenChanged, type DailyPlan, type DailyPlanInput, type DailyPost } from './blogDailyApi';
+import { BlogScheduleCard } from './BlogScheduleCard';
 import { blocksToHtml, copyPlain, copyRich, tagsLine } from './blogCopy';
 
 const LENGTHS: { value: DailyPlan['length']; label: string }[] = [
@@ -147,6 +148,8 @@ export function BlogDailyPage() {
 
       {!generationConfigured && <div className="content-notice"><AlertTriangle size={15} /> 블로그 글 생성 API가 연결되어 있지 않아 지금은 글을 만들 수 없어요.</div>}
       {paidOnly && <div className="content-notice"><AlertTriangle size={15} /> {paidOnly}</div>}
+
+      <BlogScheduleCard advertiserId={advertiserId} />
 
       <section className="content-section">
         <div className="content-section-head"><h3>설정</h3></div>

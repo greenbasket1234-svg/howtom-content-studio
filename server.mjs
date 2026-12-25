@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ctxCanAccessAdvertiser } from './lib/studioHelpers.mjs';
 import { importContentInbox } from './lib/contentInbox.mjs';
+import { loadScheduleView } from './lib/blogSchedule.mjs';
 import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo } from './lib/sessionPolicy.mjs';
 import { flightDaysFrom, parseAdLibraryLink } from './lib/adLibraryLink.mjs';
 import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
@@ -3159,6 +3160,14 @@ const server = http.createServer(async (req, res) => {
               const fresh = await pgPool.query('SELECT id, advertiser_id::text AS advertiser_id, data FROM blog_daily_plans WHERE tenant_id=$1 AND id=$2', [tenantId, curRow.id]);
               return sendJson(res, 200, { status: out.status, created: out.created, failed: out.failed, stopped: out.stopped, message: out.message, plan: await dailyPlanView(tenantId, fresh.rows[0], advertiser) });
             }
+          }
+          // Claude에 예약한 블로그 자동 생성 일정(content/blog-schedule.json)
+          if (req.method === 'GET' && pathname === '/api/blog/daily/schedule') {
+            const schedule = JSON.parse(await fs.promises.readFile(path.join(__dirname, 'content', 'blog-schedule.json'), 'utf8'));
+            const adv = (await pgPool.query('SELECT id::text AS id FROM advertisers WHERE tenant_id=$1 AND name=$2 ORDER BY created_at LIMIT 1', [tenantId, schedule.advertiser])).rows[0];
+            if (!adv || !ctxCanAccessAdvertiser(payload, adv.id)) return sendJson(res, 200, { schedule: null });
+            const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+            return sendJson(res, 200, { schedule: { ...await loadScheduleView({ pool: pgPool, tenantId, schedule, today }), advertiserId: adv.id } });
           }
           if (req.method === 'GET' && (pathname === '/api/blog/daily/posts' || pathname === '/api/blog/daily/unseen')) {
             const q = new URL(req.url, 'http://x').searchParams;

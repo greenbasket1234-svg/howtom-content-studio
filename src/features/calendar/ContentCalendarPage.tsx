@@ -5,16 +5,18 @@ import { PageHeader } from '../../components/PageHeader';
 import { useAdvertiserContext } from '../../context/AdvertiserContext';
 import { adApi } from '../ad/adApi';
 import { blogApi } from '../blog/blogApi';
+import { blogDailyApi } from '../blog/blogDailyApi';
 import { documentApi } from '../document/documentApi';
 import { videoScriptApi } from '../videoscript/videoScriptApi';
 
-type CalendarItem = { id: string; kind: '광고' | '블로그' | '영상 대본' | '문서'; title: string; advertiserId: string; date: string; openRoute: string };
-const KIND_COLOR: Record<CalendarItem['kind'], string> = { 광고: '#2563eb', 블로그: '#16a34a', '영상 대본': '#f59e0b', 문서: '#8b5cf6' };
+type CalendarItem = { id: string; kind: '광고' | '블로그' | '블로그 예정' | '영상 대본' | '문서'; title: string; advertiserId: string; date: string; openRoute: string };
+const KIND_COLOR: Record<CalendarItem['kind'], string> = { 광고: '#2563eb', 블로그: '#16a34a', '블로그 예정': '#0d9488', '영상 대본': '#f59e0b', 문서: '#8b5cf6' };
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
 export function ContentCalendarPage() {
   const navigate = useNavigate();
-  const { selectedId } = useAdvertiserContext();
+  const { selected } = useAdvertiserContext();
+  const selectedId = selected?.id; // '전체 보기'면 undefined
   const [cursor, setCursor] = useState(() => { const d = new Date(); d.setDate(1); return d; });
   const [items, setItems] = useState<CalendarItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -22,17 +24,20 @@ export function ContentCalendarPage() {
   useEffect(() => {
     (async () => {
       setLoading(true);
-      const [ads, blogs, docs, scripts] = await Promise.all([
+      const [ads, blogs, docs, scripts, schedule] = await Promise.all([
         adApi.projects().catch(() => []),
         blogApi.projects().catch(() => []),
         documentApi.projects().catch(() => []),
         videoScriptApi.projects().catch(() => []),
+        blogDailyApi.schedule().catch(() => null),
       ]);
       setItems([
         ...ads.map(p => ({ id: p.projectId, kind: '광고' as const, title: p.title, advertiserId: p.advertiserId, date: p.updatedAt, openRoute: `/production/ad?project=${p.projectId}` })),
         ...blogs.map(p => ({ id: p.projectId, kind: '블로그' as const, title: p.selectedTitle || p.primaryKeyword || '제목 미정', advertiserId: p.advertiserId, date: p.updatedAt, openRoute: `/production/blog?project=${p.projectId}` })),
         ...docs.map(p => ({ id: p.projectId, kind: '문서' as const, title: p.title, advertiserId: p.advertiserId, date: p.updatedAt, openRoute: `/production/document?project=${p.projectId}` })),
         ...scripts.map(p => ({ id: p.projectId, kind: '영상 대본' as const, title: p.title, advertiserId: p.advertiserId, date: p.updatedAt, openRoute: `/production/video-script?project=${p.projectId}` })),
+        // 만들어진 글은 위의 블로그 항목으로 나오므로 아직 없는 글만 더합니다.
+        ...(schedule?.items || []).filter(i => schedule?.active && ['planned', 'today', 'late'].includes(i.state)).map(i => ({ id: i.date, kind: '블로그 예정' as const, title: `예정: ${i.topic}`, advertiserId: schedule!.advertiserId, date: `${i.date}T12:00:00`, openRoute: '/production/blog-daily' })),
       ]);
       setLoading(false);
     })();
@@ -64,7 +69,7 @@ export function ContentCalendarPage() {
           <b style={{ fontSize: 15 }}>{year}년 {month + 1}월</b>
           <button className="cs-btn" onClick={() => setCursor(new Date(year, month + 1, 1))}><ChevronRight size={15} /></button>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7,1fr)', gap: 1, background: 'var(--border)', border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7,minmax(0,1fr))', gap: 1, background: 'var(--border)', border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden' }}>
           {WEEKDAYS.map(w => <div key={w} style={{ background: '#f8fafc', textAlign: 'center', padding: '6px 0', fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>{w}</div>)}
           {cells.map((day, i) => (
             <div key={i} style={{ background: '#fff', minHeight: 90, padding: 6, display: 'flex', flexDirection: 'column', gap: 3 }}>
