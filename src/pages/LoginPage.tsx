@@ -71,20 +71,23 @@ export function LoginPage() {
         <form className="cs-login-card" onSubmit={submit}>
           <div className="cs-login-eyebrow">HOWTOM Studio · 콘텐츠 제작소</div>
           <h1>로그인</h1>
-          <p>유니버스와 같은 관리자 계정으로 로그인합니다.</p>
+          <p>{ssoEnabled
+            ? '회사 직원·대표는 아래 "유니버스 계정으로 로그인"을 눌러 주세요. 광고주 계정은 이메일·비밀번호로 로그인해요.'
+            : '발급받은 계정의 이메일·비밀번호로 로그인해요.'}</p>
           {idleNotice && !error && (
             <div className="cs-error" role="status" style={{ background: 'rgba(59,130,246,.14)', borderColor: 'rgba(147,197,253,.35)', color: '#BFDBFE' }}>
               한동안 사용하지 않아 자동으로 로그아웃되었습니다. 다시 로그인해 주세요.
             </div>
           )}
           {error && <div className="cs-error">{error}</div>}
+          {ssoEnabled && <a className="cs-btn cs-btn-primary cs-login-submit" href={ssoHref} style={{ textAlign: 'center', textDecoration: 'none' }}>유니버스 계정으로 로그인</a>}
+          {ssoEnabled && <div className="cs-login-divider" style={{ textAlign: 'center', fontSize: 12, opacity: .7, margin: '4px 0' }}>또는 이메일·비밀번호로 로그인</div>}
           <label>이메일<input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@howtom.co.kr" autoComplete="email" required/></label>
           <label>비밀번호<input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="비밀번호" autoComplete="current-password" required/></label>
-          <button className="cs-btn cs-btn-primary cs-login-submit" disabled={loading}>{loading ? '로그인 중...' : '로그인'}</button>
-          {ssoEnabled && <a className="cs-btn cs-login-submit" href={ssoHref} style={{ textAlign: 'center', textDecoration: 'none' }}>유니버스 계정으로 로그인</a>}
+          <button className={`cs-btn ${ssoEnabled ? '' : 'cs-btn-primary '}cs-login-submit`} disabled={loading}>{loading ? '로그인 중...' : '이메일로 로그인'}</button>
           <div className="cs-login-foot">
             <a href="https://howtom.co.kr">howtom.co.kr</a>
-            <span>HOWTOM Universe와 계정 공유</span>
+            <span>{ssoEnabled ? 'HOWTOM Universe 로그인으로 바로 들어가요' : 'HOWTOM Universe'}</span>
           </div>
         </form>
       </div>

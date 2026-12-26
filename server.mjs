@@ -1854,9 +1854,32 @@ async function staffHasStudioUnit(userId) {
   return r ? r.rows.length > 0 : true;
 }
 
+/**
+ * 유니버스에서 로그아웃한 로그인(hub.ended_sessions)인지. 표가 아직 없으면 false.
+ * 요청마다 묻지 않게 15초 기억합니다(로그아웃 후 길어야 15초 안에 끊김).
+ */
+let endedTableCache = { at: 0, ready: false };
+const hubEndedCache = new Map();
+async function hubSessionEnded(sid) {
+  if (!pgPool || typeof sid !== 'string' || !sid) return false;
+  if (Date.now() - endedTableCache.at > 60_000) {
+    const r = await pgPool.query(`SELECT to_regclass('hub.ended_sessions') IS NOT NULL AS ok`).catch(() => ({ rows: [{ ok: false }] }));
+    endedTableCache = { at: Date.now(), ready: Boolean(r.rows[0]?.ok) };
+  }
+  if (!endedTableCache.ready) return false;
+  const hit = hubEndedCache.get(sid);
+  if (hit && Date.now() - hit.at < 15_000) return hit.ended;
+  const r = await pgPool.query('SELECT 1 FROM hub.ended_sessions WHERE sid = $1', [sid]).catch(() => null);
+  const ended = Boolean(r && r.rows.length);
+  if (hubEndedCache.size > 5000) hubEndedCache.clear();
+  hubEndedCache.set(sid, { ended, at: Date.now() });
+  return ended;
+}
+
 async function resolveAuthContext(req) {
   const payload = requireAuth(req);
   if (!payload) return null;
+  if (typeof payload.hub_sid === 'string' && await hubSessionEnded(payload.hub_sid)) return null;
 
   // Case 0) 유니버스 로그인(SSO)으로 들어온 대표 비상 계정. 스튜디오 자기 비밀키로 서명된 토큰만 믿습니다.
   if (payload.hub_owner === true && payload.aud === 'studio') {

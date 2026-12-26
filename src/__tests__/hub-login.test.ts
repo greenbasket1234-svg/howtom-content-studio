@@ -64,6 +64,8 @@ describe('코드 교환과 스튜디오 토큰 내용', () => {
   });
   it('직원은 sub, 대표 비상 계정은 hub_owner(둘 다 aud=studio)', () => {
     expect(studioClaimsFromHubUser({ sub: 'u1', email: 'a@b.c', name: '홍', is_owner: false })).toEqual({ sub: 'u1', email: 'a@b.c', name: '홍', isAdvertiserAccount: false, aud: 'studio', via: 'hub' });
+    expect(studioClaimsFromHubUser({ sub: 'u1', email: 'a@b.c', name: '홍', is_owner: false, sid: 'S1' })).toMatchObject({ sub: 'u1', hub_sid: 'S1' });
+    expect(studioClaimsFromHubUser({ sub: 'owner', email: 'o@x', name: '대표', is_owner: true, sid: 'S2' })).toMatchObject({ hub_owner: true, hub_sid: 'S2' });
     const o = studioClaimsFromHubUser({ sub: 'owner', email: 'o@x', name: '대표', is_owner: true });
     expect(o).toMatchObject({ hub_owner: true, aud: 'studio' });
     expect('sub' in o).toBe(false);
