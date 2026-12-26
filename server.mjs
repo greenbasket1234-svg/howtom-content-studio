@@ -25,11 +25,21 @@ import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSess
 import { flightDaysFrom, parseAdLibraryLink } from './lib/adLibraryLink.mjs';
 import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
 import { OWN_DRAFT_SCHEMA, buildOwnDraftPrompt, parseOwnDraft, mergeDrafts } from './lib/ownBlogDraft.mjs';
+import { SSO_COOKIE, SSO_ERROR_MESSAGE, createTicketStore, exchangeCode, hubLoginConfig, loginCookieHeader, readCookie, readLoginCookie, startLogin, studioClaimsFromHubUser } from './lib/hubLogin.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4100);
 const DIST_DIR = path.join(__dirname, 'dist');
 const JWT_SECRET = process.env.JWT_SECRET || '';
+// (2026-12-26, 통합 1단계) 토큰 비밀키를 유니버스와 나눕니다. STUDIO_SESSION_SECRET 을 넣으면 새 토큰은 그것으로 서명하고,
+// 전환 기간에는 예전 공유 비밀키(JWT_SECRET)로 서명된 토큰도 받습니다. Railway에서 JWT_SECRET 을 빼면 스튜디오 자기 토큰만 통해요.
+const STUDIO_SESSION_SECRET = process.env.STUDIO_SESSION_SECRET || '';
+const SIGN_SECRET = STUDIO_SESSION_SECRET || JWT_SECRET;
+const VERIFY_SECRETS = [...new Set([STUDIO_SESSION_SECRET, JWT_SECRET].filter(Boolean))];
+/** 예전 공유 비밀키로 확인된 토큰(유니버스가 만든 것일 수도 있음). 대표 표시(hub_owner)는 믿지 않습니다. */
+const legacySignedTokens = new WeakSet();
+const HUB_LOGIN = hubLoginConfig(process.env);
+const ssoTickets = createTicketStore();
 // 미사용 자동 로그아웃 시간(분). Railway 환경변수 SESSION_IDLE_MINUTES로 바꿀 수 있습니다(기본 30분).
 const SESSION_IDLE_SECONDS = resolveIdleSeconds(process.env.SESSION_IDLE_MINUTES);
 
@@ -63,25 +73,29 @@ function base64url(input) {
 function base64urlDecode(input) {
   return Buffer.from(input.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
 }
+function hmacSig(secret, text) {
+  return crypto.createHmac('sha256', secret).update(text).digest('base64')
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 function signToken(payload) {
   const header = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const body = base64url(JSON.stringify(payload));
-  const signature = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64')
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return `${header}.${body}.${signature}`;
+  return `${header}.${body}.${hmacSig(SIGN_SECRET, `${header}.${body}`)}`;
 }
 function verifyToken(token) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, signature] = parts;
-  const expected = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64')
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const sigBuf = Buffer.from(signature);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  const matched = VERIFY_SECRETS.find(secret => {
+    const expBuf = Buffer.from(hmacSig(secret, `${header}.${body}`));
+    return sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+  });
+  if (!matched) return null;
   try {
     const payload = JSON.parse(base64urlDecode(body));
+    if (STUDIO_SESSION_SECRET && matched !== STUDIO_SESSION_SECRET) legacySignedTokens.add(payload);
     if (typeof payload.exp === 'number' && Date.now() / 1000 > payload.exp) return null;
     // 미사용 자동 로그아웃: 정책보다 오래 유효한 토큰(예전 7일짜리 포함)은 받지 않습니다.
     if (!tokenLifetimeAllowed(payload, SESSION_IDLE_SECONDS)) return null;
@@ -1813,9 +1827,47 @@ function requireAuth(req) {
  *           permissionKeys: string[]|null(=전체 허용), tier: number, email, name }
  * 유효하지 않으면 null(호출부는 401로 응답해야 함).
  */
+/** 유니버스에서 '로그아웃시키기·사용 중지·비밀번호 변경'을 한 시각 이전에 만든 토큰이면 true (유니버스와 같은 규칙) */
+function sessionRevokedFor(payload, revokedAt) {
+  if (!revokedAt) return false;
+  const revokedSec = Math.floor(new Date(revokedAt).getTime() / 1000);
+  if (!Number.isFinite(revokedSec)) return false;
+  return (typeof payload?.iat === 'number' ? payload.iat : 0) <= revokedSec;
+}
+/**
+ * 통합 1단계: 유니버스 '조직·사업 권한'에서 콘텐츠제작소(studio)를 받은 직원만 들어옵니다.
+ * hub 표가 아직 없으면(유니버스 반영 전) 예전 규칙대로 둡니다. 1분 동안 확인 결과를 재사용합니다.
+ */
+let hubReadyCache = { at: 0, ready: false };
+async function hubMembershipReady() {
+  if (!pgPool) return false;
+  if (Date.now() - hubReadyCache.at < 60_000) return hubReadyCache.ready;
+  const r = await pgPool.query(`SELECT to_regclass('hub.unit_memberships') IS NOT NULL AND to_regclass('hub.business_units') IS NOT NULL AS ok`).catch(() => ({ rows: [{ ok: false }] }));
+  hubReadyCache = { at: Date.now(), ready: Boolean(r.rows[0]?.ok) };
+  return hubReadyCache.ready;
+}
+async function staffHasStudioUnit(userId) {
+  if (!(await hubMembershipReady())) return true;
+  const r = await pgPool.query(
+    `SELECT 1 FROM hub.unit_memberships m JOIN hub.business_units b ON b.code = m.unit_code
+      WHERE m.user_id::text = $1 AND m.unit_code = 'studio' AND b.status = 'active'`, [String(userId)]).catch(() => null);
+  return r ? r.rows.length > 0 : true;
+}
+
 async function resolveAuthContext(req) {
   const payload = requireAuth(req);
   if (!payload) return null;
+
+  // Case 0) 유니버스 로그인(SSO)으로 들어온 대표 비상 계정. 스튜디오 자기 비밀키로 서명된 토큰만 믿습니다.
+  if (payload.hub_owner === true && payload.aud === 'studio') {
+    if (STUDIO_SESSION_SECRET && !legacySignedTokens.has(payload)) {
+      return { type: 'owner', email: payload.email, name: payload.name, advertiserIds: null, permissionKeys: null, tier: 3 };
+    }
+    if (ADMIN_EMAIL && payload.email && String(payload.email).toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+      return { type: 'owner', email: payload.email, name: payload.name, advertiserIds: null, permissionKeys: null, tier: 3 };
+    }
+    return null;
+  }
 
   // Case 1) sub가 없는 토큰 - Content Studio 자신이 발급했다고 주장하는 형태
   if (payload.sub === undefined || payload.sub === null) {
@@ -1832,7 +1884,7 @@ async function resolveAuthContext(req) {
       // 복수 브랜드의 경우 UUID 타입 불일치 문제를 피하기 위해
       // 계정 활성 여부만 확인하고 광고주 ID 검증은 로그인 시 이미 완료된 것을 신뢰합니다.
       const acctRes = await pgPool.query(
-        `SELECT u.status FROM app_users u
+        `SELECT u.status, u.session_revoked_at FROM app_users u
          WHERE u.email = $1 AND u.is_advertiser_account = true AND u.status = 'active'`,
         [String(payload.email).toLowerCase()]
       );
@@ -1840,6 +1892,8 @@ async function resolveAuthContext(req) {
         console.warn('[resolveAuthContext] 광고주 계정 없음 또는 비활성:', payload.email);
         return null;
       }
+      // 유니버스에서 이 계정을 로그아웃시켰거나 비밀번호를 바꿨으면 그 전에 만든 토큰은 받지 않습니다.
+      if (acctRes.rows.some(r => sessionRevokedFor(payload, r.session_revoked_at))) return null;
 
       // 모든 브랜드의 구독 등급을 확인하고 최대값을 사용합니다.
       let tier = 0;
@@ -1864,7 +1918,7 @@ async function resolveAuthContext(req) {
   // Case 2) sub가 있는 토큰 - Universe에서 발급됨(직원 또는 Universe owner)
   if (!pgPool) return null;
   const result = await pgPool.query(
-    `SELECT u.id, u.status, u.is_advertiser_account, m.id AS membership_id, m.role_ids, m.advertiser_ids
+    `SELECT u.id, u.status, u.is_advertiser_account, u.session_revoked_at, m.id AS membership_id, m.role_ids, m.advertiser_ids
      FROM app_users u LEFT JOIN app_memberships m ON m.user_id = u.id WHERE u.id::text = $1`,
     [String(payload.sub)]
   );
@@ -1879,6 +1933,8 @@ async function resolveAuthContext(req) {
     return null;
   }
   if (row.status !== 'active') return null;
+  // 유니버스에서 사용 중지·로그아웃시키기·퇴사 처리를 하면 그 전에 만든 스튜디오 토큰도 바로 끊깁니다.
+  if (sessionRevokedFor(payload, row.session_revoked_at)) return null;
   if (row.is_advertiser_account) {
     // DB상으로는 광고주 계정인데 isAdvertiserAccount 클레임이 없는 토큰(구형 토큰이거나
     // 클레임이 위조된 토큰) - 신뢰하지 않고 거부합니다. 재로그인을 요구해야 합니다.
@@ -1888,6 +1944,8 @@ async function resolveAuthContext(req) {
   // LEFT JOIN 결과 membership_id가 null이면 advertiserIds=null이 되어 전체 광고주 접근으로
   // 오인되는 BOLA 취약점을 차단합니다.
   if (!row.membership_id) return null;
+  // 사업 권한(조직·사업 권한)에서 콘텐츠제작소를 뺀 직원은 들어오지 못합니다.
+  if (!(await staffHasStudioUnit(row.id))) return null;
   let permissionKeys = [];
   if (row.role_ids?.length) {
     const roles = await pgPool.query('SELECT permission_keys FROM app_roles WHERE id = ANY($1::uuid[])', [row.role_ids]);
@@ -1984,8 +2042,51 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // ── 유니버스 계정으로 로그인(통합 1단계, lib/hubLogin.mjs) ─────────────
+    if (req.method === 'GET' && pathname === '/api/sso/config') {
+      return sendJson(res, 200, { enabled: HUB_LOGIN.enabled && Boolean(SIGN_SECRET) });
+    }
+    if (req.method === 'GET' && pathname === '/sso/start') {
+      const secure = HUB_LOGIN.selfUrl.startsWith('https:');
+      if (!HUB_LOGIN.enabled || !SIGN_SECRET) { res.writeHead(302, { Location: '/login?sso_error=disabled', 'Cache-Control': 'no-store' }); return res.end(); }
+      const next = new URL(req.url || '/', 'http://x').searchParams.get('next') || '/';
+      const { location, cookieValue } = startLogin(HUB_LOGIN, SIGN_SECRET, next);
+      res.writeHead(302, { Location: location, 'Set-Cookie': loginCookieHeader(cookieValue, secure), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      return res.end();
+    }
+    if (req.method === 'GET' && pathname === '/sso/callback') {
+      const secure = HUB_LOGIN.selfUrl.startsWith('https:');
+      const q = new URL(req.url || '/', 'http://x').searchParams;
+      const back = (location) => { res.writeHead(302, { Location: location, 'Set-Cookie': loginCookieHeader('', secure, 0), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); res.end(); };
+      if (!HUB_LOGIN.enabled || !SIGN_SECRET) return back('/login?sso_error=disabled');
+      const saved = readLoginCookie(readCookie(req.headers.cookie, SSO_COOKIE), SIGN_SECRET, q.get('state'));
+      if (!saved) return back('/login?sso_error=state');
+      const code = String(q.get('code') || '');
+      if (!code) return back('/login?sso_error=failed');
+      let result;
+      try { result = await exchangeCode(HUB_LOGIN, { code, verifier: saved.verifier }); }
+      catch (error) { console.error('[유니버스 로그인] 코드 교환 실패:', error?.message || error); return back('/login?sso_error=failed'); }
+      if (result.error) {
+        console.warn('[유니버스 로그인] 거절:', result.error);
+        return back(`/login?sso_error=${result.error === 'access_denied' ? 'access_denied' : 'failed'}`);
+      }
+      const hubUser = result.user;
+      const now = Math.floor(Date.now() / 1000);
+      const token = signToken(sessionClaims(studioClaimsFromHubUser(hubUser), now, SESSION_IDLE_SECONDS));
+      const user = { email: hubUser.email || '', name: hubUser.name || '' };
+      const ticket = ssoTickets.put({ token, user, session: sessionInfo(SESSION_IDLE_SECONDS) });
+      console.log(`[유니버스 로그인] ${hubUser.is_owner ? '대표 계정' : hubUser.email} 콘텐츠제작소 입장`);
+      return back(`/login?sso_ticket=${encodeURIComponent(ticket)}&next=${encodeURIComponent(saved.next)}`);
+    }
+    if (req.method === 'POST' && pathname === '/api/sso/finish') {
+      const body = await readJson(req).catch(() => ({}));
+      const found = ssoTickets.take(String(body.ticket || ''));
+      if (!found) return sendJson(res, 401, { error: SSO_ERROR_MESSAGE.state });
+      return sendJson(res, 200, found);
+    }
+
     if (req.method === 'POST' && pathname === '/api/login') {
-      if (!JWT_SECRET) return sendJson(res, 500, { error: '로그인 환경변수를 설정하세요.' });
+      if (!SIGN_SECRET) return sendJson(res, 500, { error: '로그인 환경변수를 설정하세요.' });
       // 동일 IP에서 1분 내 10회 초과 시 차단합니다.
       const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
       if (!checkLoginRateLimit(clientIp)) {
@@ -2026,6 +2127,10 @@ const server = http.createServer(async (req, res) => {
             }
             // advertiser_ids가 없는 팀원(전체 광고주 담당)은 tier=3으로 허용합니다.
             if (advIds.length === 0) staffTier = 3;
+            // 통합 1단계: 유니버스 조직·사업 권한에서 콘텐츠제작소를 받은 직원만(hub 표가 있을 때)
+            if (!(await staffHasStudioUnit(staff.id))) {
+              return sendJson(res, 403, { error: '콘텐츠제작소 사용 권한이 없어요. 유니버스 관리자에게 요청해 주세요.' });
+            }
             console.log(`[Studio 로그인] 팀원 계정 ${email} | tier=${staffTier}`);
             if (staffTier < 3) {
               return sendJson(res, 403, { error: '콘텐츠 제작소는 CONTENT PRO 구독에서 이용할 수 있습니다.' });
@@ -2095,6 +2200,8 @@ const server = http.createServer(async (req, res) => {
         const now = Math.floor(Date.now() / 1000);
         if (!raw || !canRefreshSession(raw, now)) return sendJson(res, 401, { error: '로그인이 만료되었습니다. 다시 로그인하세요.' });
         const { iat: _iat, exp: _exp, auth_time: authTime, ...base } = raw;
+        // 예전 공유 비밀키로 확인된 토큰의 대표 표시는 새 비밀키로 옮겨 적지 않습니다.
+        if (legacySignedTokens.has(raw)) delete base.hub_owner;
         const token = signToken(sessionClaims(base, now, SESSION_IDLE_SECONDS, authTime));
         return sendJson(res, 200, { token, session: sessionInfo(SESSION_IDLE_SECONDS) });
       }

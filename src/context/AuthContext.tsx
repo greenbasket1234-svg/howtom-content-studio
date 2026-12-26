@@ -13,6 +13,8 @@ type AuthValue = {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
+  /** 유니버스 계정으로 로그인한 뒤 받은 1회용 입장권을 토큰으로 바꿉니다. */
+  finishSso: (ticket: string) => Promise<void>;
   /** reason='idle'이면 로그인 화면에 "사용하지 않아 로그아웃되었습니다" 안내를 띄웁니다. */
   logout: (reason?: unknown) => void;
   /** 사용 중일 때 서버에서 토큰을 새로 받아 로그인을 연장합니다(미사용 자동 로그아웃용). */
@@ -44,8 +46,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(initialUser);
   const [loading] = useState(false);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const res = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+  const signIn = useCallback(async (url: string, payload: unknown) => {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const data = await res.json() as { token?: string; user?: User; error?: string; session?: SessionInfo };
     if (!res.ok || !data.token || !data.user) throw new Error(data.error || '로그인에 실패했습니다.');
     storeIdleSeconds(data.session?.idleTimeoutSeconds);
@@ -55,6 +57,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(USER_KEY, JSON.stringify(data.user));
     setUser(data.user);
   }, []);
+  const login = useCallback((email: string, password: string) => signIn('/api/login', { email, password }), [signIn]);
+  const finishSso = useCallback((ticket: string) => signIn('/api/sso/finish', { ticket }), [signIn]);
 
   const logout = useCallback((reason?: unknown) => {
     // 버튼의 onClick={logout}처럼 이벤트가 들어올 수 있어 문자열일 때만 사유로 씁니다.
@@ -98,7 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  return <Ctx.Provider value={{ user, loading, login, logout, refreshSession }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, loading, login, finishSso, logout, refreshSession }}>{children}</Ctx.Provider>;
 }
 
 export function useAuth() {
