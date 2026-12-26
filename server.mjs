@@ -2050,6 +2050,12 @@ const server = http.createServer(async (req, res) => {
       const secure = HUB_LOGIN.selfUrl.startsWith('https:');
       if (!HUB_LOGIN.enabled || !SIGN_SECRET) { res.writeHead(302, { Location: '/login?sso_error=disabled', 'Cache-Control': 'no-store' }); return res.end(); }
       const next = new URL(req.url || '/', 'http://x').searchParams.get('next') || '/';
+      // Railway 기본 주소 등 다른 주소로 들어왔으면, 돌아올 주소(STUDIO_PUBLIC_URL)와 같은 곳에서 시작해야 쿠키가 맞습니다.
+      const selfHost = new URL(HUB_LOGIN.selfUrl).host;
+      if (req.headers.host && req.headers.host !== selfHost) {
+        res.writeHead(302, { Location: `${HUB_LOGIN.selfUrl}/sso/start?next=${encodeURIComponent(next)}`, 'Cache-Control': 'no-store' });
+        return res.end();
+      }
       const { location, cookieValue } = startLogin(HUB_LOGIN, SIGN_SECRET, next);
       res.writeHead(302, { Location: location, 'Set-Cookie': loginCookieHeader(cookieValue, secure), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       return res.end();
