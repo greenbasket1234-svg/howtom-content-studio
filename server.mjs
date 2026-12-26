@@ -25,6 +25,8 @@ import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSess
 import { flightDaysFrom, parseAdLibraryLink } from './lib/adLibraryLink.mjs';
 import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
 import { OWN_DRAFT_SCHEMA, buildOwnDraftPrompt, parseOwnDraft, mergeDrafts } from './lib/ownBlogDraft.mjs';
+import { SUMMARY_PATH, summaryRange, verifySummaryRequest } from './lib/hubSummarySign.mjs';
+import { buildHubSummary } from './lib/hubSummary.mjs';
 import { SSO_COOKIE, SSO_ERROR_MESSAGE, createTicketStore, exchangeCode, hubLoginConfig, loginCookieHeader, readCookie, readLoginCookie, startLogin, studioClaimsFromHubUser } from './lib/hubLogin.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2058,6 +2060,16 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // 유니버스 통합 대시보드가 부르는 요약 숫자(서명 확인, 숫자만). lib/hubSummary.mjs
+    if (pathname === SUMMARY_PATH) {
+      const u = new URL(req.url || '/', 'http://localhost');
+      const v = verifySummaryRequest({ secret: HUB_LOGIN.secret, headers: req.headers, method: req.method, pathWithQuery: `${u.pathname}${u.search}` });
+      if (!v.ok) return sendJson(res, v.status, { error: v.error });
+      const range = summaryRange(u.searchParams);
+      if (!range) return sendJson(res, 400, { error: '기간(from·to)을 확인해 주세요.' });
+      if (!pgPool) return sendJson(res, 503, { error: 'DB가 연결되지 않았습니다.' });
+      return sendJson(res, 200, await buildHubSummary(pgPool, range));
+    }
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         ok: true, service: 'howtom-content-studio', phase: '3-autopost-pro-integrated', databaseConfigured: Boolean(DATABASE_URL),
