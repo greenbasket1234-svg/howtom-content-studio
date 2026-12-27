@@ -130,6 +130,10 @@ a{color:inherit;text-decoration:none}
 .cs-login-card .cs-login-submit{width:100%;margin-top:10px;padding:14px 18px;border-radius:999px;background:var(--lg-accent);border-color:var(--lg-accent);color:#fff;font-size:15px;font-weight:700}
 .cs-login-card .cs-login-submit:hover:not(:disabled){background:#5D54F0;border-color:#5D54F0}
 .cs-login-card .cs-login-submit:disabled{opacity:.6;cursor:default}
+.cs-login-divider{display:flex;align-items:center;gap:12px;margin:16px 0;color:#8A8DA6;font-size:12.5px}
+.cs-login-divider::before,.cs-login-divider::after{content:'';flex:1;height:1px;background:var(--lg-line)}
+.cs-login-card .cs-login-alt{display:block;width:100%;padding:13px 18px;border-radius:999px;background:transparent;border:1px solid var(--lg-line);color:var(--lg-sub2);font-size:14px;font-weight:700;text-align:center;text-decoration:none}
+.cs-login-card .cs-login-alt:hover{background:var(--lg-chip);color:#fff}
 .cs-login-foot{display:flex;justify-content:space-between;gap:12px;margin-top:22px;padding-top:18px;border-top:1px solid var(--lg-line);font-size:12.5px;color:#8A8DA6}
 .cs-login-foot a{color:#B3AEFF;text-decoration:none}.cs-login-foot a:hover{color:#fff}
 @media (max-width:860px){

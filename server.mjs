@@ -27,7 +27,7 @@ import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } fr
 import { OWN_DRAFT_SCHEMA, buildOwnDraftPrompt, parseOwnDraft, mergeDrafts } from './lib/ownBlogDraft.mjs';
 import { SUMMARY_PATH, summaryRange, verifySummaryRequest } from './lib/hubSummarySign.mjs';
 import { buildHubSummary } from './lib/hubSummary.mjs';
-import { SSO_COOKIE, SSO_ERROR_MESSAGE, createTicketStore, exchangeCode, hubLoginConfig, loginCookieHeader, readCookie, readLoginCookie, startLogin, studioClaimsFromHubUser } from './lib/hubLogin.mjs';
+import { SSO_COOKIE, SSO_ERROR_MESSAGE, createTicketStore, exchangeCode, hubLoginConfig, hubSidClaim, loginCookieHeader, readCookie, readLoginCookie, startLogin, studioClaimsFromHubUser } from './lib/hubLogin.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4100);
@@ -1804,6 +1804,43 @@ async function resolveAdvertiserAccount(email) {
   return result.rows[0] || null;
 }
 
+/** 유니버스 로그인으로 넘어온 광고주 계정. 지금 사용 중인 광고주 계정일 때만 돌려줍니다. */
+async function findActiveAdvertiserById(userId) {
+  if (!pgPool) return null;
+  const result = await pgPool.query(
+    `SELECT u.id, u.email, u.name, m.advertiser_ids
+     FROM app_users u LEFT JOIN app_memberships m ON m.user_id = u.id
+     WHERE u.id::text = $1 AND u.is_advertiser_account = true AND u.status = 'active'`,
+    [String(userId)]
+  );
+  return result.rows[0] || null;
+}
+
+/**
+ * 확인이 끝난 광고주 계정의 로그인 응답을 만듭니다(이메일 로그인·유니버스 로그인 공통).
+ * 맡은 브랜드 중 하나라도 콘텐츠제작소 이용권이 있어야 하고, 없으면 null 입니다.
+ * extraClaims: 유니버스 로그인 번호(hub_sid)처럼 토큰에 더 적을 값
+ */
+async function openAdvertiserSession(account, extraClaims = {}) {
+  const advertiserIds = account.advertiser_ids || [];
+  let tier = 0;
+  let advertiserId = advertiserIds[0] || null;
+  for (const advId of pgPool ? advertiserIds : []) {
+    const subRow = await pgPool.query(
+      `SELECT plan_name, entitlements FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1`,
+      [advId]
+    );
+    const t = studioTierFromSubscription(subRow.rows[0]);
+    console.log(`[Studio 로그인] 광고주 계정 ${account.email} | advertiserId=${advId} | plan_name=${subRow.rows[0]?.plan_name} | tier=${t}`);
+    if (t > tier) { tier = t; advertiserId = advId; }
+  }
+  if (tier < 3) return null;
+  // advertiserIds 전체를 토큰에 담아 여러 브랜드 전환이 가능하도록 합니다.
+  const user = { email: account.email, name: account.name, isAdvertiserAccount: true, advertiserId, advertiserIds };
+  const token = signToken(sessionClaims({ ...extraClaims, ...user }, Math.floor(Date.now() / 1000), SESSION_IDLE_SECONDS));
+  return { token, user, session: sessionInfo(SESSION_IDLE_SECONDS) };
+}
+
 function requireAuth(req) {
   const header = String(req.headers.authorization || '');
   if (!header.startsWith('Bearer ')) return null;
@@ -2112,6 +2149,15 @@ const server = http.createServer(async (req, res) => {
         return back(`/login?sso_error=${result.error === 'access_denied' ? 'access_denied' : 'failed'}`);
       }
       const hubUser = result.user;
+      if (hubUser.is_advertiser) {
+        // 광고주는 이메일 로그인과 같은 기준(사용 중인 계정 + 이용권)으로 들어옵니다.
+        const account = await findActiveAdvertiserById(hubUser.sub);
+        if (!account) return back('/login?sso_error=failed');
+        const entry = await openAdvertiserSession(account, hubSidClaim(hubUser));
+        if (!entry) return back('/login?sso_error=no_plan');
+        console.log(`[유니버스 로그인] 광고주 계정 ${account.email} 콘텐츠제작소 입장`);
+        return back(`/login?sso_ticket=${encodeURIComponent(ssoTickets.put(entry))}&next=${encodeURIComponent(saved.next)}`);
+      }
       const now = Math.floor(Date.now() / 1000);
       const token = signToken(sessionClaims(studioClaimsFromHubUser(hubUser), now, SESSION_IDLE_SECONDS));
       const user = { email: hubUser.email || '', name: hubUser.name || '' };
@@ -2190,29 +2236,9 @@ const server = http.createServer(async (req, res) => {
       if (!account.password_hash || !verifyUserPassword(password, account.password_hash)) {
         return sendJson(res, 401, { error: '이메일 또는 비밀번호가 올바르지 않습니다.' });
       }
-      const allAdvertiserIds = account.advertiser_ids || [];
-      console.log(`[Studio 로그인] 광고주 계정 ${email} | 브랜드 수=${allAdvertiserIds.length} | IDs=${JSON.stringify(allAdvertiserIds)}`);
-      // 복수 브랜드 계정: 모든 브랜드의 구독 등급을 확인하고 최대값을 사용합니다.
-      // 하나라도 CONTENT PRO이면 로그인을 허용합니다.
-      let tier = 0;
-      let bestAdvertiserId = allAdvertiserIds[0] || null;
-      if (allAdvertiserIds.length > 0 && pgPool) {
-        for (const advId of allAdvertiserIds) {
-          const subRow = await pgPool.query(
-            `SELECT plan_name, entitlements FROM advertiser_subscriptions WHERE advertiser_id::text = $1 ORDER BY updated_at DESC LIMIT 1`,
-            [advId]
-          );
-          const t = studioTierFromSubscription(subRow.rows[0]);
-          console.log(`[Studio 로그인] 광고주 계정 ${email} | advertiserId=${advId} | plan_name=${subRow.rows[0]?.plan_name} | tier=${t}`);
-          if (t > tier) { tier = t; bestAdvertiserId = advId; }
-        }
-      }
-      if (tier < 3) {
-        return sendJson(res, 403, { error: `콘텐츠 제작소는 CONTENT PRO 구독에서 이용할 수 있습니다. 유니버스 관리자 → 광고주 → 계약 구독에서 'CONTENT PRO'로 설정해주세요.` });
-      }
-      // advertiserIds 전체를 토큰에 담아 여러 브랜드 전환이 가능하도록 합니다.
-      const token = signToken(sessionClaims({ email, name: account.name, isAdvertiserAccount: true, advertiserId: bestAdvertiserId, advertiserIds: allAdvertiserIds }, Math.floor(Date.now() / 1000), SESSION_IDLE_SECONDS));
-      return sendJson(res, 200, { token, user: { email, name: account.name, isAdvertiserAccount: true, advertiserId: bestAdvertiserId, advertiserIds: allAdvertiserIds }, session: sessionInfo(SESSION_IDLE_SECONDS) });
+      const entry = await openAdvertiserSession(account);
+      if (!entry) return sendJson(res, 403, { error: SSO_ERROR_MESSAGE.no_plan });
+      return sendJson(res, 200, entry);
     }
 
     if (pathname.startsWith('/api/')) {
@@ -2224,7 +2250,7 @@ const server = http.createServer(async (req, res) => {
       const payload = await resolveAuthContext(req);
       if (!payload) return sendJson(res, 401, { error: '인증이 필요합니다.' });
       if (payload.type === 'advertiser' && payload.tier < 3) {
-        return sendJson(res, 403, { error: `콘텐츠 제작소는 CONTENT PRO 구독에서 이용할 수 있습니다. (현재 등급 미달)` });
+        return sendJson(res, 403, { error: SSO_ERROR_MESSAGE.no_plan });
       }
       // advertiserScopeId(단일값)는 광고주 계정처럼 "정확히 광고주 1곳만" 허용된 경우를
       // 위한 하위 호환용 파생값입니다. 여러 광고주를 담당하는 직원이나 무제한 owner는

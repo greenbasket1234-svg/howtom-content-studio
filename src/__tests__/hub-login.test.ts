@@ -1,7 +1,7 @@
 // 유니버스 계정으로 로그인(lib/hubLogin.mjs) 시험
 import { describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
-import { createTicketStore, exchangeCode, hubLoginConfig, loginCookieHeader, readCookie, readLoginCookie, safeNextPath, startLogin, studioClaimsFromHubUser } from '../../lib/hubLogin.mjs';
+import { createTicketStore, exchangeCode, hubLoginConfig, hubSidClaim, loginCookieHeader, readCookie, readLoginCookie, safeNextPath, startLogin, studioClaimsFromHubUser } from '../../lib/hubLogin.mjs';
 
 const secret = 'k'.repeat(40);
 const config = hubLoginConfig({ HUB_CLIENT_SECRET: 'c'.repeat(40), HUB_PUBLIC_URL: 'https://app.howtom.co.kr', STUDIO_PUBLIC_URL: 'https://studio.howtom.co.kr' });
@@ -69,6 +69,10 @@ describe('코드 교환과 스튜디오 토큰 내용', () => {
     const o = studioClaimsFromHubUser({ sub: 'owner', email: 'o@x', name: '대표', is_owner: true });
     expect(o).toMatchObject({ hub_owner: true, aud: 'studio' });
     expect('sub' in o).toBe(false);
+  });
+  it('광고주 토큰에도 유니버스 로그인 번호를 적어 함께 로그아웃됨', () => {
+    expect(hubSidClaim({ sub: 'u1', sid: 'S1' })).toEqual({ hub_sid: 'S1' });
+    expect(hubSidClaim({ sub: 'u1' })).toEqual({});
   });
   it('입장권은 한 번만, 60초 안에만', () => {
     const store = createTicketStore(60);
