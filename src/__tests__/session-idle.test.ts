@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import {
   resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession,
   SERVER_GRACE_SECONDS, SESSION_MAX_SECONDS, INTERNAL_TOKEN_SECONDS,
+  STAFF_SESSION_SECONDS, isStaffAccount, idleSecondsFor, withStaffMark,
 } from '../../lib/sessionPolicy.mjs';
 import { idlePhase, secondsUntilLogout, shouldRefreshToken, decodeTokenClaims, isSameUserToken } from '../utils/sessionIdle';
 
@@ -107,5 +108,32 @@ describe('토큰 해석과 다른 탭 비교', () => {
   it('다른 계정이나 새 로그인은 다르게 봄(그 탭은 새로고침)', () => {
     expect(isSameUserToken(fakeToken({ sub: 'u1', iat: 1, auth_time: 1 }), fakeToken({ sub: 'u2', iat: 70, auth_time: 1 }))).toBe(false);
     expect(isSameUserToken(fakeToken({ sub: 'u1', iat: 1, auth_time: 1 }), fakeToken({ sub: 'u1', iat: 70, auth_time: 70 }))).toBe(false);
+  });
+});
+
+describe('회사 직원 계정 7일 유지', () => {
+  it('대표·직원은 직원, 광고주는 아님', () => {
+    expect(isStaffAccount({ type: 'owner' })).toBe(true);
+    expect(isStaffAccount({ type: 'staff' })).toBe(true);
+    expect(isStaffAccount({ type: 'advertiser' })).toBe(false);
+    expect(isStaffAccount({ isOwner: false, isAdvertiserAccount: true })).toBe(false);
+    expect(isStaffAccount(null)).toBe(false);
+  });
+  it('직원 토큰은 처음 로그인 뒤 7일에 끝나고, 서버가 받아 줌', () => {
+    const c = sessionClaims(withStaffMark({ sub: 'u1' }, { type: 'staff' }), NOW, idleSecondsFor({ type: 'staff' }, IDLE));
+    expect(c.st).toBe(1);
+    expect(c.exp).toBe(NOW + SESSION_MAX_SECONDS);
+    expect(tokenLifetimeAllowed(c, IDLE)).toBe(true);
+  });
+  it('연장해도 처음 로그인 뒤 7일을 넘지 않음', () => {
+    const authTime = NOW - 3 * 86400;
+    const c = sessionClaims(withStaffMark({ email: 'a' }, { type: 'owner' }), NOW, STAFF_SESSION_SECONDS, authTime);
+    expect(c.exp).toBe(authTime + SESSION_MAX_SECONDS);
+  });
+  it('광고주 토큰에는 st가 붙지 않고 30분 그대로', () => {
+    const base = withStaffMark({ email: 'a', st: 1 }, { type: 'advertiser' });
+    expect('st' in base).toBe(false);
+    expect(sessionClaims(base, NOW, idleSecondsFor({ type: 'advertiser' }, IDLE)).exp).toBe(NOW + IDLE + SERVER_GRACE_SECONDS);
+    expect(tokenLifetimeAllowed({ iat: NOW, exp: NOW + SESSION_MAX_SECONDS }, IDLE)).toBe(false);
   });
 });

@@ -13,6 +13,11 @@ const ACTIVITY_WRITE_INTERVAL_MS = 5000;
 const REFRESH_LOCK_KEY = 'cs_refresh_lock';
 const REFRESH_LOCK_MS = 15000;
 
+/** 미사용 시간을 읽기 쉬운 말로: 하루 이상이면 '7일', 아니면 '30분'. */
+function idleLengthLabel(seconds: number) {
+  return seconds >= 86400 ? `${Math.round(seconds / 86400)}일` : `${Math.round(seconds / 60)}분`;
+}
+
 function storedToken() {
   try { return getToken(); } catch { return null; }
 }
@@ -102,7 +107,7 @@ export function IdleLogoutWatcher() {
         <div className="modal-card" style={{ width: 'min(400px, 100%)' }}>
           <h3 id="idle-logout-title" style={{ margin: '0 0 10px' }}>곧 자동으로 로그아웃됩니다</h3>
           <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
-            {Math.round(readIdleSeconds() / 60)}분 동안 사용하지 않아 <b>{remaining}초</b> 뒤 로그아웃됩니다.
+            {idleLengthLabel(readIdleSeconds())} 동안 사용하지 않아 <b>{remaining}초</b> 뒤 로그아웃됩니다.
           </p>
           <div className="modal-actions">
             <button type="button" className="btn secondary" onClick={doLogout}>지금 로그아웃</button>

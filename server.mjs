@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { ctxCanAccessAdvertiser } from './lib/studioHelpers.mjs';
 import { importContentInbox } from './lib/contentInbox.mjs';
 import { loadScheduleView } from './lib/blogSchedule.mjs';
-import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo } from './lib/sessionPolicy.mjs';
+import { resolveIdleSeconds, sessionClaims, tokenLifetimeAllowed, canRefreshSession, sessionInfo, idleSecondsFor, withStaffMark } from './lib/sessionPolicy.mjs';
 import { flightDaysFrom, parseAdLibraryLink } from './lib/adLibraryLink.mjs';
 import { buildAngles, pickNextAngle, previewAngles, buildDailyNotes, kstNow } from './lib/blogDailyTopics.mjs';
 import { OWN_DRAFT_SCHEMA, buildOwnDraftPrompt, parseOwnDraft, mergeDrafts } from './lib/ownBlogDraft.mjs';
@@ -44,6 +44,11 @@ const HUB_LOGIN = hubLoginConfig(process.env);
 const ssoTickets = createTicketStore();
 // 미사용 자동 로그아웃 시간(분). Railway 환경변수 SESSION_IDLE_MINUTES로 바꿀 수 있습니다(기본 30분).
 const SESSION_IDLE_SECONDS = resolveIdleSeconds(process.env.SESSION_IDLE_MINUTES);
+/** 직원(대표 포함)은 로그인한 뒤 7일 유지(st:1), 광고주 계정은 SESSION_IDLE_MINUTES 미사용 시 로그아웃. who: { type } */
+function issueSessionToken(base, who, now = Math.floor(Date.now() / 1000), authTime = now) {
+  const idle = idleSecondsFor(who, SESSION_IDLE_SECONDS);
+  return { token: signToken(sessionClaims(withStaffMark(base, who), now, idle, authTime)), session: sessionInfo(idle) };
+}
 
 // ── 로그인 Rate Limit ────────────────────────────────────────────────────────
 // 동일 IP의 과도한 로그인 시도를 차단합니다(brute-force 방어).
@@ -1916,6 +1921,12 @@ async function hubSessionEnded(sid) {
 }
 
 async function resolveAuthContext(req) {
+  const ctx = await resolveAuthContextInner(req);
+  // 7일짜리 직원 토큰(st:1)은 광고주 계정으로는 받지 않습니다.
+  if (ctx && ctx.type === 'advertiser' && requireAuth(req)?.st === 1) return null;
+  return ctx;
+}
+async function resolveAuthContextInner(req) {
   const payload = requireAuth(req);
   if (!payload) return null;
   if (typeof payload.hub_sid === 'string' && await hubSessionEnded(payload.hub_sid)) return null;
@@ -2159,9 +2170,9 @@ const server = http.createServer(async (req, res) => {
         return back(`/login?sso_ticket=${encodeURIComponent(ssoTickets.put(entry))}&next=${encodeURIComponent(saved.next)}`);
       }
       const now = Math.floor(Date.now() / 1000);
-      const token = signToken(sessionClaims(studioClaimsFromHubUser(hubUser), now, SESSION_IDLE_SECONDS));
+      const { token, session } = issueSessionToken(studioClaimsFromHubUser(hubUser), { type: hubUser.is_owner ? 'owner' : 'staff' }, now);
       const user = { email: hubUser.email || '', name: hubUser.name || '' };
-      const ticket = ssoTickets.put({ token, user, session: sessionInfo(SESSION_IDLE_SECONDS) });
+      const ticket = ssoTickets.put({ token, user, session });
       console.log(`[유니버스 로그인] ${hubUser.is_owner ? '대표 계정' : hubUser.email} 콘텐츠제작소 입장`);
       return back(`/login?sso_ticket=${encodeURIComponent(ticket)}&next=${encodeURIComponent(saved.next)}`);
     }
@@ -2184,8 +2195,8 @@ const server = http.createServer(async (req, res) => {
       const password = String(body.password || '');
       // 1) 기존 관리자 단일 계정 로그인(그대로 유지)
       if (ADMIN_EMAIL && ADMIN_PASSWORD && timingSafeStringEqual(email, ADMIN_EMAIL.toLowerCase()) && timingSafeStringEqual(password, ADMIN_PASSWORD)) {
-        const token = signToken(sessionClaims({ email, name: ADMIN_NAME }, Math.floor(Date.now() / 1000), SESSION_IDLE_SECONDS));
-        return sendJson(res, 200, { token, user: { email, name: ADMIN_NAME }, session: sessionInfo(SESSION_IDLE_SECONDS) });
+        const { token, session } = issueSessionToken({ email, name: ADMIN_NAME }, { type: 'owner' });
+        return sendJson(res, 200, { token, user: { email, name: ADMIN_NAME }, session });
       }
       // 2) 광고주 포털 계정 로그인 (is_advertiser_account=true)
       const account = await resolveAdvertiserAccount(email);
@@ -2223,8 +2234,8 @@ const server = http.createServer(async (req, res) => {
               return sendJson(res, 403, { error: '콘텐츠 제작소는 CONTENT PRO 구독에서 이용할 수 있습니다.' });
             }
             // sub를 포함해야 resolveAuthContext Case 2(Universe 토큰 흐름)에서 검증됩니다.
-            const token = signToken(sessionClaims({ sub: staff.id, email, name: staff.name, isAdvertiserAccount: false }, Math.floor(Date.now() / 1000), SESSION_IDLE_SECONDS));
-            return sendJson(res, 200, { token, user: { email, name: staff.name }, session: sessionInfo(SESSION_IDLE_SECONDS) });
+            const { token, session } = issueSessionToken({ sub: staff.id, email, name: staff.name, isAdvertiserAccount: false }, { type: 'staff' });
+            return sendJson(res, 200, { token, user: { email, name: staff.name }, session });
           }
         }
         console.warn('[Studio 로그인] 광고주 계정 없음:', email);
@@ -2269,8 +2280,9 @@ const server = http.createServer(async (req, res) => {
         const { iat: _iat, exp: _exp, auth_time: authTime, ...base } = raw;
         // 예전 공유 비밀키로 확인된 토큰의 대표 표시는 새 비밀키로 옮겨 적지 않습니다.
         if (legacySignedTokens.has(raw)) delete base.hub_owner;
-        const token = signToken(sessionClaims(base, now, SESSION_IDLE_SECONDS, authTime));
-        return sendJson(res, 200, { token, session: sessionInfo(SESSION_IDLE_SECONDS) });
+        // 직원(대표 포함)은 7일짜리로 연장(처음 로그인 뒤 7일까지), 광고주는 미사용 시간만큼.
+        const { token, session } = issueSessionToken(base, payload, now, authTime);
+        return sendJson(res, 200, { token, session });
       }
 
       if (req.method === 'GET' && pathname === '/api/advertisers') {
