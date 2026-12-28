@@ -1809,6 +1809,17 @@ async function resolveAdvertiserAccount(email) {
   return result.rows[0] || null;
 }
 
+/** 유니버스의 login_policies 설정(대표가 내 정보에서 켬). 표가 아직 없으면 꺼진 것으로 봅니다. */
+async function staffGoogleOnly() {
+  try {
+    const r = await pgPool.query(`SELECT 1 FROM login_policies p JOIN tenants t ON t.id = p.tenant_id WHERE t.slug = 'howtom' AND p.staff_google_only`);
+    return r.rows.length > 0;
+  } catch (error) {
+    if (error?.code === '42P01') return false;
+    throw error;
+  }
+}
+
 /** 유니버스 로그인으로 넘어온 광고주 계정. 지금 사용 중인 광고주 계정일 때만 돌려줍니다. */
 async function findActiveAdvertiserById(userId) {
   if (!pgPool) return null;
@@ -2212,6 +2223,8 @@ const server = http.createServer(async (req, res) => {
           );
           const staff = staffRes.rows[0];
           if (staff && staff.password_hash && verifyUserPassword(password, staff.password_hash)) {
+            // 유니버스에서 "직원은 Google로만 로그인"을 켰으면 여기서도 비밀번호로 못 들어옵니다(유니버스 로그인 버튼은 그대로 됩니다).
+            if (await staffGoogleOnly()) return sendJson(res, 403, { error: '회사 직원은 아래 "유니버스 계정으로 바로 로그인"을 눌러 주세요.' });
             // 담당 광고주 중 하나라도 Content Pro 구독이면 허용합니다.
             const advIds = staff.advertiser_ids || [];
             let staffTier = 0;
