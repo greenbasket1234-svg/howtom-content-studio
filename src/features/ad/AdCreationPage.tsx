@@ -79,7 +79,8 @@ export function AdCreationPage() {
   // HOWTOM Universe의 인사이트(소재 분석·후킹 CTA 분석)에서 "이 패턴으로 제작"을 누르면
   // 별도 로그인 없이 이 화면으로 바로 넘어오면서 광고주명·추천 후킹·핵심 소구점을 URL
   // 파라미터로 함께 전달합니다(도메인이 달라 localStorage로는 못 넘기므로 URL로 전달).
-  const patternStart = !!(params.get('patternTitle') || params.get('patternHook') || params.get('patternBenefit'));
+  // 유니버스 경쟁사 광고 보드의 "제작소로 보내기"는 참고 광고와 "그대로 따라 하지 말 것"을 patternRequest로 함께 보냅니다(2026-12-31).
+  const patternStart = !!(params.get('patternTitle') || params.get('patternHook') || params.get('patternBenefit') || params.get('patternRequest'));
   const [draft,setDraft] = useState<AdProject>(() => {
     if (!patternStart) return blankProject();
     const patternHook = params.get('patternHook') || '';
@@ -90,7 +91,7 @@ export function AdCreationPage() {
       hooks: patternHook ? [patternHook, '', ''] : ['','',''],
       keyBenefit: params.get('patternBenefit') || '',
       channel: AD_CHANNELS.includes(patternChannel) ? patternChannel : '메타',
-      aiRequest: patternHook ? `${patternHook} 후킹으로` : '',
+      aiRequest: (params.get('patternRequest') || '').slice(0, 500) || (patternHook ? `${patternHook} 후킹으로` : ''),
     });
   });
   // pick: 출발점 고르기, edit: 채우고 다듬기
